@@ -24,8 +24,19 @@ export async function GET(req: Request) {
     .order("cancel_requested_at", { ascending: true });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  // 後台有選店鋪時（?storeId=）只列那間店的取消申請（看訂單的檔期；沒有檔期的舊訂單看系列）
+  const storeId = new URL(req.url).searchParams.get("storeId");
+  let rows = data || [];
+  if (storeId) {
+    const { data: camps } = await supabase.from("campaigns").select("id").eq("store_id", storeId);
+    const { data: sers } = await supabase.from("series").select("id").eq("store_id", storeId);
+    const campIds = new Set((camps || []).map((c: any) => c.id));
+    const serIds = new Set((sers || []).map((x: any) => x.id));
+    rows = rows.filter((o: any) => (o.campaign_id ? campIds.has(o.campaign_id) : serIds.has(o.series_id)));
+  }
+
   return NextResponse.json({
-    requests: (data || []).map((o: any) => ({
+    requests: rows.map((o: any) => ({
       orderNo: o.order_no,
       username: o.username,
       seriesName: o.series_name_snapshot || o.series?.name || "（系列已刪除）",

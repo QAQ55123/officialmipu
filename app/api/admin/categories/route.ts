@@ -20,7 +20,13 @@ export async function POST(req: Request) {
 
   const { data, error } = await supabase
     .from("categories")
-    .insert({ name, parent_id: body.parentId || null, sort_order: nextSortOrder, is_gift_category: !!body.isGiftCategory })
+    .insert({
+      name,
+      parent_id: body.parentId || null,
+      sort_order: nextSortOrder,
+      is_gift_category: !!body.isGiftCategory,
+      store_id: body.storeId || undefined, // 後台目前選的店鋪；沒帶就由資料庫歸到預設店鋪
+    })
     .select()
     .single();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });

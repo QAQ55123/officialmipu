@@ -556,7 +556,10 @@ html, body {
   .cart-item-row-cart { flex-wrap: wrap; row-gap: 8px; }
   .cart-item-row-cart .cart-item-left { flex: 1 1 100%; }
   .cart-item-row-cart .cart-item-info { flex: 1 1 auto; }
-  .cart-item-row-cart .cart-item-name { white-space: normal; word-break: break-word; }
+  /* 名稱太長時用「…」，不換行跑版 */
+  .cart-item-row-cart .cart-item-left { min-width: 0; }
+  .cart-item-row-cart .cart-item-info { min-width: 0; max-width: 100%; }
+  .cart-item-row-cart .cart-item-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
   .cart-item-row-cart .cart-item-right { width: 100%; box-sizing: border-box; padding-left: 98px; gap: 12px; }
   .cart-item-row-cart .cart-item-price { margin-left: auto; width: auto; }
 }
@@ -625,9 +628,9 @@ html, body {
 }
 
 /* 歷史訂單：店鋪｜檔期標籤、日期位置、手機版品名縮寫 */
-.hist-store-tag { display: inline-block; white-space: nowrap; font-size: 13px; color: var(--primary); background: #EEF0F5; padding: 3px 12px; border-radius: 999px; }
+.hist-store-tag { display: inline-block; white-space: nowrap; font-size: 13px; color: #8A6A2B; background: #FBF5E6; border: 1px solid #EBDDB8; padding: 3px 12px; border-radius: 999px; } /* 淡香檳金 */
 .hist-store-tag-store { font-weight: 600; }
-.hist-store-tag-sep { color: var(--muted); margin: 0 2px; }
+.hist-store-tag-sep { color: #D2BC86; margin: 0 2px; }
 .hist-store-tag-mobile { display: none; }
 .hist-time-mobile { display: none; }
 .hist-item-price { white-space: nowrap; flex-shrink: 0; }
@@ -641,4 +644,23 @@ html, body {
   .hist-item-qty { flex-shrink: 0; white-space: pre; }
   /* 搜尋框在手機上被撐高、上下多出空白：手機是一欄一欄往下排，不能用 flex-basis 撐寬 */
   .hist-search-box { flex: 0 0 auto; }
+}
+
+/* 後台：目前店鋪 */
+.admin-store-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: #F7F5EF; border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: -4px 0 16px; }
+.admin-store-label { font-size: 13px; color: #5F5E5A; }
+.admin-store-btn { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-size: 14px; font-weight: 600; color: var(--primary); cursor: pointer; font-family: inherit; }
+.admin-store-hint { font-size: 12px; color: #8A8779; }
+.admin-store-menu { position: absolute; top: calc(100% + 4px); left: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.08); padding: 6px; z-index: 50; min-width: 170px; }
+.admin-store-menu-item { padding: 9px 12px; border-radius: 8px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+.admin-store-menu-item:hover { background: #F7F5EF; }
+.admin-store-menu-item.active { background: #F3F1EA; color: var(--primary); font-weight: 600; }
+
+/* 購物車：每間店的全選 */
+.cart-store-selectall { font-size: 13px; color: var(--muted); margin-right: 4px; }
+/* 結帳頁品項名稱：手機版太長用「…」，數量一定顯示 */
+@media (max-width: 640px) {
+  .co-name-row { display: flex; min-width: 0; }
+  .co-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .co-qty { flex-shrink: 0; white-space: pre; }
 }

@@ -477,8 +477,74 @@ export default function AdminPage() {
     return new Date(`${value}:00+08:00`).toISOString();
   }
 
+  // ---- 多店鋪：後台目前管理的店鋪（分類、系列、檔期、取消申請只顯示這間店的；記在瀏覽器，下次打開還是這間）----
+  const [adminStores, setAdminStores] = useState<{ id: string; name: string; slug: string; sortOrder: number }[]>([]);
+  const [adminStoreId, setAdminStoreIdState] = useState<string>(() => {
+    try {
+      return (typeof window !== "undefined" && localStorage.getItem("mibu_admin_store")) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [adminStoreMenuOpen, setAdminStoreMenuOpen] = useState(false);
+  const adminStore = adminStores.find((st) => st.id === adminStoreId) || adminStores[0] || null;
+  const adminStoreRef = useRef<{ id: string; slug: string } | null>(null);
+  useEffect(() => {
+    adminStoreRef.current = adminStore ? { id: adminStore.id, slug: adminStore.slug } : null;
+  }, [adminStore?.id]);
+  // 登入後載入店鋪清單；目前店鋪確定（或換了）之後，重新載入跟店鋪有關的列表
+  useEffect(() => {
+    if (unlocked) loadAdminStores();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unlocked]);
+  const adminStoreLoadedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!unlocked || !adminStore || adminStores.length < 2) return;
+    if (adminStoreLoadedRef.current === adminStore.id) return;
+    adminStoreLoadedRef.current = adminStore.id;
+    loadCategories();
+    loadCampaigns();
+    loadAllSeriesForEdit();
+    if (currentRole === "owner") loadCancelRequests();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unlocked, adminStore?.id, adminStores.length]);
+  /** 列表 API 的店鋪參數（還沒載入店鋪清單時不帶，回全部） */
+  const storeQs = (key: "storeId" | "store") => {
+    const st = adminStoreRef.current;
+    if (!st) return "";
+    return key === "storeId" ? `storeId=${encodeURIComponent(st.id)}` : `store=${encodeURIComponent(st.slug)}`;
+  };
+
+  async function loadAdminStores() {
+    try {
+      const r = await fetch("/api/admin/stores", { cache: "no-store" });
+      if (!r.ok) return;
+      const d = await r.json();
+      setAdminStores(d.stores || []);
+    } catch {}
+  }
+
+  function switchAdminStore(id: string) {
+    setAdminStoreIdState(id);
+    setAdminStoreMenuOpen(false);
+    try {
+      localStorage.setItem("mibu_admin_store", id);
+    } catch {}
+    const st = adminStores.find((x) => x.id === id);
+    adminStoreRef.current = st ? { id: st.id, slug: st.slug } : null;
+    adminStoreLoadedRef.current = id; // 下面已經重新載入，不用讓 useEffect 再載一次
+    // 換店之後，跟店鋪有關的列表全部重新載入，之前選的檔期也清掉，避免看到別間店的資料
+    setActiveCampaignForBatches(null);
+    setActiveCampaignForVendorRules(null);
+    setActiveCampaignForGifts(null);
+    loadCategories();
+    loadCampaigns();
+    loadAllSeriesForEdit();
+    if (currentRole === "owner") loadCancelRequests();
+  }
+
   async function loadCampaigns() {
-    const r = await fetch("/api/admin/campaigns");
+    const r = await fetch(`/api/admin/campaigns${storeQs("storeId") ? `?${storeQs("storeId")}` : ""}`, { cache: "no-store" });
     if (r.status === 401) { setUnlocked(false); setLoginMsg("登入已過期，請重新登入"); return; }
     const d = await r.json();
     setCampaigns(d.campaigns || []);
@@ -545,6 +611,7 @@ export default function AdminPage() {
         });
       } else {
         await callJson("/api/admin/campaigns", "POST", {
+          storeId: adminStoreRef.current?.id,
           name: campaignForm.name,
           opensAt: fromTaipeiDatetimeLocal(campaignForm.opensAt),
           closesAt: fromTaipeiDatetimeLocal(campaignForm.closesAt),
@@ -823,7 +890,7 @@ export default function AdminPage() {
 
   async function loadAllSeriesForEdit() {
     try {
-      const r = await fetch("/api/admin/series", { cache: "no-store" });
+      const r = await fetch(`/api/admin/series${storeQs("storeId") ? `?${storeQs("storeId")}` : ""}`, { cache: "no-store" });
       const d = await r.json();
       setAllSeriesForEdit((d.plans || []).map((p: any) => ({ id: p.id, name: p.name })));
     } catch {}
@@ -1280,7 +1347,8 @@ export default function AdminPage() {
 
   // ================= 分類 =================
   async function loadCategories() {
-    const r = await fetch("/api/categories", { cache: "no-store" });
+    // 只顯示後台目前選的店鋪的分類（還沒載入店鋪清單時回全部）
+    const r = await fetch(`/api/categories${storeQs("store") ? `?${storeQs("store")}` : ""}`, { cache: "no-store" });
     const d = await r.json();
     setCategories((d.categories || []).map((c: any) => ({ id: c.id, name: c.name, parent_id: c.parentId, created_at: c.createdAt, sort_order: c.sortOrder, isGiftCategory: !!c.isGiftCategory })));
   }
@@ -1300,7 +1368,7 @@ export default function AdminPage() {
       if (categoryForm.id) {
         await callJson("/api/admin/categories", "PUT", { id: categoryForm.id, name: categoryForm.name, parentId: categoryForm.parentId || null, isGiftCategory: categoryForm.isGiftCategory });
       } else {
-        await callJson("/api/admin/categories", "POST", { name: categoryForm.name, parentId: categoryForm.parentId || null, isGiftCategory: categoryForm.isGiftCategory });
+        await callJson("/api/admin/categories", "POST", { name: categoryForm.name, parentId: categoryForm.parentId || null, isGiftCategory: categoryForm.isGiftCategory, storeId: adminStoreRef.current?.id });
       }
       setCategoryForm(emptyCategoryForm);
       setCategoryLevel1Id("");
@@ -1357,7 +1425,7 @@ export default function AdminPage() {
 
   // ================= 系列 =================
   async function loadPlans() {
-    const r = await fetch(`/api/admin/series`);
+    const r = await fetch(`/api/admin/series${storeQs("storeId") ? `?${storeQs("storeId")}` : ""}`, { cache: "no-store" });
     if (r.status === 401) { setUnlocked(false); setLoginMsg("登入已過期，請重新登入"); return; }
     const d = await r.json();
     setPlans(d.plans || []);
@@ -1411,7 +1479,7 @@ export default function AdminPage() {
       if (planForm.id) {
         d = await callJson("/api/admin/series", "PUT", { id: planForm.id, ...payload });
       } else {
-        d = await callJson("/api/admin/series", "POST", payload);
+        d = await callJson("/api/admin/series", "POST", { ...payload, storeId: adminStoreRef.current?.id });
       }
       setPlanForm(emptyPlanForm);
       setPlanMsg(d?.syncWarning || "已儲存");
@@ -1936,7 +2004,7 @@ export default function AdminPage() {
 
   async function loadCancelRequests() {
     try {
-      const r = await fetch("/api/admin/orders/cancel-requests", { cache: "no-store" });
+      const r = await fetch(`/api/admin/orders/cancel-requests${storeQs("storeId") ? `?${storeQs("storeId")}` : ""}`, { cache: "no-store" });
       if (r.status === 401) { setUnlocked(false); setLoginMsg("登入已過期，請重新登入"); return; }
       const d = await r.json();
       setCancelRequests(d.requests || []);
@@ -2361,6 +2429,35 @@ export default function AdminPage() {
         </div>
       </div>
       <p style={{ color: "#8A8779", fontSize: 13, marginBottom: 16 }}>登入超過 8 小時會自動要求重新登入。</p>
+      {/* 多店鋪：目前管理的店鋪（只有一間店時不顯示） */}
+      {adminStores.length > 1 && (
+        <div className="admin-store-bar">
+          <span className="admin-store-label">目前店鋪</span>
+          <div style={{ position: "relative" }}>
+            <button type="button" className="admin-store-btn" onClick={() => setAdminStoreMenuOpen((v) => !v)}>
+              {adminStore?.name || ""} <span style={{ fontSize: 10, color: "#8A8779" }}>▼</span>
+            </button>
+            {adminStoreMenuOpen && (
+              <>
+                <div style={{ position: "fixed", inset: 0, zIndex: 49 }} onClick={() => setAdminStoreMenuOpen(false)} />
+                <div className="admin-store-menu">
+                  {adminStores.map((st) => (
+                    <div
+                      key={st.id}
+                      className={`admin-store-menu-item ${st.id === adminStore?.id ? "active" : ""}`}
+                      onClick={() => (st.id === adminStore?.id ? setAdminStoreMenuOpen(false) : switchAdminStore(st.id))}
+                    >
+                      {st.id === adminStore?.id ? "✓ " : ""}
+                      {st.name}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+          <span className="admin-store-hint">分類、系列、商品、檔期、拆單、出貨、取消申請都只顯示這間店的；會員、管理員、公告所有店共用</span>
+        </div>
+      )}
 
       <div className="mibu-content-row" style={{ alignItems: "flex-start" }}>
         <aside className="category-sidebar-desktop account-sidebar-active" style={{ position: "static" }}>

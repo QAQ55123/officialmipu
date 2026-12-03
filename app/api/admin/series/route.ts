@@ -17,11 +17,15 @@ export async function GET(req: Request) {
   }
 
   const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
+  // 後台有選店鋪時（?storeId=）只回那間店的系列
+  const storeId = new URL(req.url).searchParams.get("storeId");
+  let query = supabase
     .from("series")
     .select("*, categories!series_category_id_fkey(id, name, parent_id), series_categories(category_id)")
     .order("sort_order", { ascending: true })
     .order("created_at", { ascending: true });
+  if (storeId) query = query.eq("store_id", storeId);
+  const { data, error } = await query;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   return NextResponse.json({
@@ -59,10 +63,18 @@ export async function POST(req: Request) {
     .limit(1);
   const nextSortOrder = existing && existing.length > 0 ? existing[0].sort_order + 1 : 0;
 
+  // 系列跟著它的分類屬於同一間店；沒有分類時用後台目前選的店鋪
+  let storeId: string | undefined = body.storeId || undefined;
+  if (body.categoryId) {
+    const { data: cat } = await supabase.from("categories").select("store_id").eq("id", body.categoryId).maybeSingle();
+    if (cat?.store_id) storeId = cat.store_id;
+  }
+
   const { data, error } = await supabase
     .from("series")
     .insert({
       name,
+      store_id: storeId,
       image_url: body.imageUrl || null,
       visible_to: body.visibleTo || [],
       category_id: body.categoryId || null,

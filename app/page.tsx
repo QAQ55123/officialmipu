@@ -415,6 +415,20 @@ export default function Home() {
     }
   }
 
+  // 手機版「≡」分類選單打開時，頁面一捲動就自動關掉（在選單裡面上下滑看分類不算，那不會捲動頁面）
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+    const startY = window.scrollY;
+    const onScroll = () => {
+      if (Math.abs(window.scrollY - startY) > 10) {
+        setMobileDrawerOpen(false);
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [mobileDrawerOpen]);
+
   // 瀏覽時檔期狀態要是「正在逛的那間店」的（結帳頁例外，用結帳那間店的）
   useEffect(() => {
     if (view === "checkout") return;
@@ -1108,6 +1122,13 @@ export default function Home() {
     next.add(key);
     setSelectedCartKeys(next);
     if (switched) showToast("一次只能結帳一間店，已改選這間店的商品");
+  }
+
+  /** 多店鋪：勾／取消某一間店的全部商品（一次只能結帳一間店，所以會先清掉別間店的勾選） */
+  function toggleSelectStoreCart(sid: string | null) {
+    const keys = globalCart.filter((e) => isCartEntryBuyable(e) && cartEntryStoreId(e) === sid).map((e) => cartItemKey(e.planId, e.productName, e.style));
+    const allChecked = keys.length > 0 && keys.every((k) => selectedCartKeys.has(k));
+    setSelectedCartKeys(allChecked ? new Set() : new Set(keys));
   }
 
   function toggleSelectAllCart() {
@@ -2557,13 +2578,18 @@ export default function Home() {
 
                 {globalCart.length > 0 && (
                   <div className="cart-toolbar">
-                    <label className="cart-checkbox-label">
-                      <input type="checkbox" className="cart-checkbox" onChange={toggleSelectAllCart} checked={
-                        globalCart.filter((e) => isCartEntryBuyable(e)).length > 0 &&
-                        globalCart.filter((e) => isCartEntryBuyable(e)).every((e) => selectedCartKeys.has(cartItemKey(e.planId, e.productName, e.style)))
-                      } />
-                      <span>全選（{selectedCartKeys.size} 項已選）</span>
-                    </label>
+                    {/* 多店鋪：全選改成每間店各一個（在店名前面），這裡只顯示已選幾項 */}
+                    {multiStore ? (
+                      <span style={{ fontSize: 14 }}>已選 <strong>{selectedCartKeys.size}</strong> 項</span>
+                    ) : (
+                      <label className="cart-checkbox-label">
+                        <input type="checkbox" className="cart-checkbox" onChange={toggleSelectAllCart} checked={
+                          globalCart.filter((e) => isCartEntryBuyable(e)).length > 0 &&
+                          globalCart.filter((e) => isCartEntryBuyable(e)).every((e) => selectedCartKeys.has(cartItemKey(e.planId, e.productName, e.style)))
+                        } />
+                        <span>全選（{selectedCartKeys.size} 項已選）</span>
+                      </label>
+                    )}
                     <button className="btn small secondary" onClick={deleteSelectedCartItems} disabled={selectedCartKeys.size === 0}>刪除已選</button>
                   </div>
                 )}
@@ -2734,6 +2760,24 @@ export default function Home() {
                         return (
                           <div key={sid || "none"} className="cart-store-section">
                             <div className="cart-store-head">
+                              {(() => {
+                                // 每間店各自的「全選」：勾了就選這間店所有能買的商品（非開放的店不能勾）
+                                const keys = globalCart.filter((e) => inStore(e) && isCartEntryBuyable(e)).map((e) => cartItemKey(e.planId, e.productName, e.style));
+                                const picked = keys.filter((k) => selectedCartKeys.has(k)).length;
+                                const total = globalCart.filter(inStore).length;
+                                return (
+                                  <label className="cart-checkbox-label cart-store-selectall">
+                                    <input
+                                      type="checkbox"
+                                      className="cart-checkbox"
+                                      disabled={!open || keys.length === 0}
+                                      checked={keys.length > 0 && picked === keys.length}
+                                      onChange={() => toggleSelectStoreCart(sid)}
+                                    />
+                                    <span>全選（{picked}/{total}）</span>
+                                  </label>
+                                );
+                              })()}
                               <span className="cart-store-name">{st?.name || "其他"}</span>
                               <span className={`cart-store-badge ${open ? "open" : "closed"}`}>
                                 {open ? `${status?.campaignName ? `${status.campaignName} ` : ""}開放中` : "目前非開放時間，商品先留在購物車"}
@@ -2994,8 +3038,12 @@ export default function Home() {
                                     <div className="cart-item-row" style={{ padding: 0, border: "none" }}>
                                       <div className="cart-item-left">
                                         {e.imageUrl ? <img src={sizedImageUrl(e.imageUrl, "thumb")} alt={e.productName} className="cart-item-img" loading="lazy" decoding="async" /> : <div className="cart-item-img cart-item-img-empty" />}
-                                        <div>
-                                          <div>{e.productName}{e.style ? `（${e.style}）` : ""} x{e.qty}</div>
+                                        <div style={{ minWidth: 0 }}>
+                                          {/* 手機版名稱太長時用「…」，數量一定顯示 */}
+                                          <div className="co-name-row">
+                                            <span className="co-name">{e.productName}{e.style ? `（${e.style}）` : ""}</span>
+                                            <span className="co-qty"> x{e.qty}</span>
+                                          </div>
                                           {(cartPlanStatus[e.planId]?.products.find((p) => p.name === e.productName && p.style === e.style)?.hasDiscountFlag) && (
                                             <span style={{ display: "inline-block", fontSize: 11, color: "#6B4E8E", background: "#ECE6F2", padding: "2px 10px", borderRadius: 999, marginTop: 2 }}>滿減商品</span>
                                           )}

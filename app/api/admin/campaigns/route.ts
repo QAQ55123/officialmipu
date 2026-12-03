@@ -12,7 +12,11 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: e.message }, { status: 401 });
   }
   const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase.from("campaigns").select("*").order("sort_order", { ascending: true });
+  // 後台有選店鋪時（?storeId=）只回那間店的檔期；沒帶就回全部（出貨作業頁等用 id 找檔期的地方）
+  const storeId = new URL(req.url).searchParams.get("storeId");
+  let query = supabase.from("campaigns").select("*").order("sort_order", { ascending: true });
+  if (storeId) query = query.eq("store_id", storeId);
+  const { data, error } = await query;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ campaigns: data });
 }
@@ -57,6 +61,7 @@ export async function POST(req: Request) {
     gift_base_unit: body.giftBaseUnit ?? 100,
     vendor_order_gift_cap: body.vendorOrderGiftCap ?? null,
     fulfillment_status: body.fulfillmentStatus ?? null,
+    store_id: body.storeId || undefined, // 後台目前選的店鋪；沒帶就由資料庫歸到預設店鋪
   };
   for (const f of RATE_FIELDS) {
     if (body.rates && f in body.rates) insertRow[f] = body.rates[f];
