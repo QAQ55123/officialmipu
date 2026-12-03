@@ -11,7 +11,9 @@ type Plan = {
   id: string; name: string; imageUrl?: string;
   categoryId?: string | null; categoryName?: string | null; categoryParentId?: string | null;
   promoImages?: string[];
+  storeId?: string | null; // 多店鋪：這個系列屬於哪間店
 };
+type StoreInfo = { id: string; name: string; slug: string; sortOrder: number };
 type Product = { id: string; name: string; style: string; price: number; imageUrl?: string; hasDiscountFlag?: boolean; codAllowed?: boolean; linkedGiftStyleId?: string | null; coverImageUrl?: string | null; altSiteBankPrice?: number | null; altSiteCodPrice?: number | null; isSoldOut?: boolean; };
 type CartItem = { name: string; style: string; qty: number };
 type GlobalCartEntry = {
@@ -24,6 +26,8 @@ type GlobalCartEntry = {
   imageUrl?: string;
   altSiteBankPrice?: number | null;
   altSiteCodPrice?: number | null;
+  storeId?: string | null; // 多店鋪：這個商品屬於哪間店（購物車依店鋪分組、一次結一間店）
+  addedAt?: number; // 加入購物車的時間：最後加入商品的那間店排在購物車最上面
 };
 
 const FULFILLMENT_STATUS_MAP: Record<string, { label: string; color: string }> = {
@@ -94,11 +98,34 @@ export default function Home() {
   const [giftCodCap, setGiftCodCap] = useState<number | null>(null);
   const [giftCodUsed, setGiftCodUsed] = useState(0);
   const [currentCampaign, setCurrentCampaign] = useState<any | null>(null); // 完整檔期資料，含8種匯率、滿贈基礎設定
-  async function refreshCampaignStatus() {
+  // ---- 多店鋪 ----
+  // stores：所有店鋪（排第一的是預設店鋪）；storeSlug：目前瀏覽的店（網址 ?store=代碼，沒帶就是預設店鋪）
+  const [stores, setStores] = useState<StoreInfo[]>([]);
+  const [storeSlug, setStoreSlug] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("store") || "";
+  });
+  const [storeMenuOpen, setStoreMenuOpen] = useState(false);
+  const currentStore: StoreInfo | null = stores.find((st) => st.slug === storeSlug) || stores[0] || null;
+  const multiStore = stores.length > 1; // 只有一間店時，店鋪選單、店名標籤都不顯示（畫面跟以前一樣）
+  const storeSlugRef = useRef(storeSlug);
+  useEffect(() => { storeSlugRef.current = storeSlug; }, [storeSlug]);
+  const storesRef = useRef<StoreInfo[]>([]);
+  useEffect(() => { storesRef.current = stores; }, [stores]);
+  /** API 用的店鋪參數（還沒載入店鋪清單時就用網址上的代碼，伺服器對不到會回預設店鋪） */
+  function storeParam(slug?: string) {
+    return `store=${encodeURIComponent(slug ?? storeSlugRef.current ?? "")}`;
+  }
+  // 目前「檔期狀態」是套用哪間店的（瀏覽時是正在逛的店，結帳時是要結帳的那間店）
+  const [campaignStoreSlug, setCampaignStoreSlug] = useState<string | null>(null);
+
+  async function refreshCampaignStatus(slug?: string): Promise<any | null> {
     try {
       // 不加 no-store 的話瀏覽器會拿舊的回應，檔期狀態一直是舊的
-      const r = await fetch("/api/campaigns/current", { cache: "no-store" });
+      const targetSlug = slug ?? storeSlugRef.current ?? "";
+      const r = await fetch(`/api/campaigns/current?${storeParam(targetSlug)}`, { cache: "no-store" });
       const d = await r.json();
+      setCampaignStoreSlug(targetSlug);
       setCampaignOpen(!!d.isOpen);
       const cap = d.campaign?.cod_campaign_cap ?? null;
       const used = Number(d.campaign?.cod_campaign_used) || 0;
@@ -111,7 +138,10 @@ export default function Home() {
       setGiftCodUsed(giftUsed);
       setGiftCodAvailable(giftCap == null || giftUsed < giftCap);
       setCurrentCampaign(d.campaign || null);
-    } catch {}
+      return d.campaign || null;
+    } catch {
+      return null;
+    }
   }
   useEffect(() => {
     refreshCampaignStatus();
@@ -176,12 +206,19 @@ export default function Home() {
 
   function syncUrl(params: Record<string, string>) {
     if (restoringFromHistoryRef.current) return;
+    // 不是預設店鋪時，網址帶上 ?store=代碼，分享出去的連結才會打開同一間店
+    const slug = storeSlugRef.current;
+    const def = storesRef.current[0]?.slug;
+    if (slug && slug !== def && !("store" in params)) params = { store: slug, ...params };
     const qs = new URLSearchParams(params).toString();
     const newUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     window.history.pushState(params, "", newUrl);
   }
 
   function restoreFromUrlParams(params: URLSearchParams) {
+    // 上一頁／下一頁跨店鋪時，跟著切回那間店
+    const urlStore = params.get("store") || "";
+    if (urlStore !== (storeSlugRef.current || "")) applyStore(urlStore, false);
     const v = params.get("view");
     if (v === "plan") {
       const id = params.get("id");
@@ -240,7 +277,9 @@ export default function Home() {
     } catch {}
   }, [globalCart]);
 
-  const [cartPlanStatus, setCartPlanStatus] = useState<Record<string, { name: string; found: boolean; products: { id: string; name: string; style: string; price: number; hasDiscountFlag: boolean; codAllowed: boolean; linkedGiftStyleId: string | null; altSiteBankPrice: number | null; altSiteCodPrice: number | null; isSoldOut: boolean }[] }>>({});
+  // 購物車裡每間店目前有沒有開放中的檔期（購物車依店鋪分組，非開放的店不能結帳）
+  const [cartStoreStatus, setCartStoreStatus] = useState<Record<string, { isOpen: boolean; campaignName: string | null }>>({});
+  const [cartPlanStatus, setCartPlanStatus] = useState<Record<string, { name: string; found: boolean; storeId?: string | null; products: { id: string; name: string; style: string; price: number; hasDiscountFlag: boolean; codAllowed: boolean; linkedGiftStyleId: string | null; altSiteBankPrice: number | null; altSiteCodPrice: number | null; isSoldOut: boolean }[] }>>({});
   const [cartPaymentByPlan, setCartPaymentByPlan] = useState<Record<string, string>>({});
   const [checkoutingPlanId, setCheckoutingPlanId] = useState<string | null>(null);
   const [selectedCartKeys, setSelectedCartKeys] = useState<Set<string>>(new Set());
@@ -264,7 +303,9 @@ export default function Home() {
   const [history, setHistory] = useState<any[]>([]);
   const [historySearch, setHistorySearch] = useState("");
   const [historyStatusFilter, setHistoryStatusFilter] = useState<string>("all"); // all | purchased | shipping | arrived | distributing
-  const [historyCancelFilter, setHistoryCancelFilter] = useState<string>("all"); // all | normal | pending
+  // 歷史訂單：店鋪、檔期篩選（原本的「全部訂單／一般訂單／取消審核中」拿掉了，取消審核中的訂單卡片上本來就有標示）
+  const [historyStoreFilter, setHistoryStoreFilter] = useState<string>("all");
+  const [historyCampaignFilter, setHistoryCampaignFilter] = useState<string>("all");
   const [announcements, setAnnouncements] = useState<{ id: string; content: string; createdAt: string }[]>([]);
   const [announcementPanelOpen, setAnnouncementPanelOpen] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -274,7 +315,8 @@ export default function Home() {
   const announcementWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    fetch("/api/categories", { cache: "no-store" }).then((r) => r.json()).then((d) => setCategories(d.categories || []));
+    fetch(`/api/categories?${storeParam()}`, { cache: "no-store" }).then((r) => r.json()).then((d) => setCategories(d.categories || []));
+    fetch("/api/stores", { cache: "no-store" }).then((r) => r.json()).then((d) => setStores(d.stores || [])).catch(() => {});
     fetch("/api/announcements", { cache: "no-store" }).then((r) => r.json()).then((d) => setAnnouncements(d.announcements || [])).catch(() => {});
     fetch("/api/site-settings", { cache: "no-store" }).then((r) => r.json()).then((d) => setCheckoutNotice(d.checkoutNotice || "")).catch(() => {});
 
@@ -344,11 +386,49 @@ export default function Home() {
     const params = new URLSearchParams();
     if (categoryId) params.set("categoryId", categoryId);
     if (q) params.set("q", q);
+    params.set("store", storeSlugRef.current || "");
     const r = await fetch(`/api/series?${params.toString()}`, { cache: "no-store" });
     const d = await r.json();
     setPlans(d.plans || []);
     setPlansLoading(false);
   }
+
+  /**
+   * 切換正在瀏覽的店鋪：分類、系列、檔期狀態都換成那間店的。
+   * navigateHome：從店鋪選單切換時回到那間店的首頁並更新網址；上一頁／分享連結還原時不用。
+   */
+  function applyStore(slug: string, navigateHome: boolean) {
+    storeSlugRef.current = slug;
+    setStoreSlug(slug);
+    setStoreMenuOpen(false);
+    fetch(`/api/categories?${storeParam(slug)}`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => setCategories(d.categories || []))
+      .catch(() => {});
+    if (navigateHome) {
+      setSelectedCategoryId(null);
+      setSearchQuery("");
+      setActivePlan(null);
+      syncUrl({});
+      loadPlans(null, "");
+      scrollToTop();
+    }
+  }
+
+  // 瀏覽時檔期狀態要是「正在逛的那間店」的（結帳頁例外，用結帳那間店的）
+  useEffect(() => {
+    if (view === "checkout") return;
+    if (campaignStoreSlug !== null && campaignStoreSlug !== storeSlug) refreshCampaignStatus(storeSlug);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, storeSlug, campaignStoreSlug]);
+
+  // 打開別間店的系列（例如分享連結、我的收藏）：左邊的分類跟著換成那間店的
+  useEffect(() => {
+    if (!activePlan?.storeId || stores.length < 2) return;
+    const planStore = stores.find((st) => st.id === activePlan.storeId);
+    if (planStore && planStore.id !== currentStore?.id) applyStore(planStore.slug, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePlan?.storeId, stores]);
 
   function scrollToTop() {
     try {
@@ -824,6 +904,8 @@ export default function Home() {
           next[idx] = {
             ...next[idx],
             qty: next[idx].qty + it.qty,
+            storeId: activePlan.storeId ?? next[idx].storeId ?? null,
+            addedAt: Date.now(),
             price: p?.price ?? next[idx].price,
             imageUrl: p?.imageUrl ?? next[idx].imageUrl,
             altSiteBankPrice: p?.altSiteBankPrice ?? next[idx].altSiteBankPrice ?? null,
@@ -836,6 +918,8 @@ export default function Home() {
             productName: it.name,
             style: it.style,
             qty: it.qty,
+            storeId: activePlan.storeId ?? null,
+            addedAt: Date.now(),
             price: p?.price ?? 0,
             imageUrl: p?.imageUrl,
             altSiteBankPrice: p?.altSiteBankPrice ?? null,
@@ -870,7 +954,7 @@ export default function Home() {
       for (const [id, plan, products] of results) {
         if (plan) {
           next[id] = {
-            name: plan.name, found: true,
+            name: plan.name, found: true, storeId: plan.storeId || null,
             products: (products || []).map((p: any) => ({ id: p.id, name: p.name, style: p.style || "", price: Number(p.price), hasDiscountFlag: !!p.hasDiscountFlag, codAllowed: p.codAllowed !== false, linkedGiftStyleId: p.linkedGiftStyleId || null, altSiteBankPrice: p.altSiteBankPrice ?? null, altSiteCodPrice: p.altSiteCodPrice ?? null, isSoldOut: !!p.isSoldOut })),
           };
         } else {
@@ -887,9 +971,46 @@ export default function Home() {
         if (!plan) return e;
         const live = (products || []).find((p: any) => p.name === e.productName && p.style === e.style);
         if (!live) return e;
-        return { ...e, price: Number(live.price), imageUrl: live.imageUrl || e.imageUrl };
+        // 舊的購物車資料沒有記店鋪，用系列查到的店鋪補上
+        return { ...e, price: Number(live.price), imageUrl: live.imageUrl || e.imageUrl, storeId: e.storeId || plan.storeId || null };
       })
     );
+
+    // 購物車裡每間店目前的檔期狀態（非開放的店，商品先留在購物車、不能結帳）
+    const cartStoreIds = Array.from(
+      new Set([
+        ...globalCart.map((e) => e.storeId).filter(Boolean),
+        ...results.map(([, plan]) => (plan as any)?.storeId).filter(Boolean),
+      ])
+    ) as string[];
+    const storeStatuses = await Promise.all(
+      cartStoreIds.map(async (sid) => {
+        const st = storesRef.current.find((x) => x.id === sid);
+        try {
+          const r = await fetch(`/api/campaigns/current?${storeParam(st?.slug || "")}`, { cache: "no-store" });
+          const d = await r.json();
+          return [d.storeId || sid, { isOpen: !!d.isOpen, campaignName: d.campaign?.name || null }] as const;
+        } catch {
+          return [sid, { isOpen: true, campaignName: null }] as const;
+        }
+      })
+    );
+    setCartStoreStatus((prev) => {
+      const next = { ...prev };
+      storeStatuses.forEach(([sid, st]) => (next[sid] = st));
+      return next;
+    });
+  }
+
+  // 店鋪清單晚一點才載入完成：在購物車頁的話，載入後重新查一次各店的檔期狀態
+  useEffect(() => {
+    if (stores.length > 1 && (view === "cart" || view === "checkout")) refreshCartPlanStatuses();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stores]);
+
+  /** 購物車項目屬於哪間店（舊資料沒記店鋪就看系列，再不知道就當作預設店鋪） */
+  function cartEntryStoreId(e: GlobalCartEntry): string | null {
+    return e.storeId || cartPlanStatus[e.planId]?.storeId || stores[0]?.id || null;
   }
 
   function removeCartItem(planId: string, productName: string, style: string) {
@@ -928,9 +1049,15 @@ export default function Home() {
     return !!cartPlanStatus[e.planId]?.products.find((p) => p.name === e.productName && p.style === e.style)?.isSoldOut;
   }
 
-  /** 可以勾選結帳：系列還在、款式沒缺貨 */
+  /** 這間店目前有開放中的檔期（還沒查到狀態前先當作開放，不擋顧客） */
+  function isCartStoreOpen(storeId: string | null) {
+    if (!storeId) return true;
+    return cartStoreStatus[storeId]?.isOpen ?? true;
+  }
+
+  /** 可以勾選結帳：系列還在、款式沒缺貨、這間店開放中 */
   function isCartEntryBuyable(e: GlobalCartEntry) {
-    return isGroupActive(e.planId) && !isCartEntrySoldOut(e);
+    return isGroupActive(e.planId) && !isCartEntrySoldOut(e) && isCartStoreOpen(cartEntryStoreId(e));
   }
 
   // 勾選之後才變缺貨的款式，自動取消勾選，底部的「已選幾項、合計」才不會算到它
@@ -946,17 +1073,52 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cartPlanStatus, globalCart]);
 
-  function toggleCartItemSelect(key: string) {
-    setSelectedCartKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
+  /** 購物車裡店鋪的排列順序：開放中的店在前；同樣開放（或同樣不開放）時，最後加入商品的那間店在最上面 */
+  function cartStoreOrder(): (string | null)[] {
+    const latest = new Map<string | null, number>();
+    globalCart.forEach((e) => {
+      const sid = cartEntryStoreId(e);
+      latest.set(sid, Math.max(latest.get(sid) ?? 0, e.addedAt ?? 0));
+    });
+    return Array.from(latest.keys()).sort((a, b) => {
+      const openDiff = Number(!isCartStoreOpen(a)) - Number(!isCartStoreOpen(b));
+      if (openDiff !== 0) return openDiff;
+      return (latest.get(b) ?? 0) - (latest.get(a) ?? 0);
     });
   }
 
+  function toggleCartItemSelect(key: string) {
+    // 一次只能結帳一間店：勾了別間店的商品，原本勾的那間店就自動取消
+    const next = new Set(selectedCartKeys);
+    if (next.has(key)) {
+      next.delete(key);
+      setSelectedCartKeys(next);
+      return;
+    }
+    const entry = globalCart.find((e) => cartItemKey(e.planId, e.productName, e.style) === key);
+    const sid = entry ? cartEntryStoreId(entry) : null;
+    let switched = false;
+    globalCart.forEach((e) => {
+      const k = cartItemKey(e.planId, e.productName, e.style);
+      if (next.has(k) && cartEntryStoreId(e) !== sid) {
+        next.delete(k);
+        switched = true;
+      }
+    });
+    next.add(key);
+    setSelectedCartKeys(next);
+    if (switched) showToast("一次只能結帳一間店，已改選這間店的商品");
+  }
+
   function toggleSelectAllCart() {
-    const selectableKeys = globalCart.filter((e) => isCartEntryBuyable(e)).map((e) => cartItemKey(e.planId, e.productName, e.style));
+    // 多店鋪：全選只選一間店（目前有勾的那間店，沒有勾的話選排在最上面、開放中的那間店）
+    let scope = globalCart.filter((e) => isCartEntryBuyable(e));
+    if (stores.length > 1) {
+      const selectedEntry = globalCart.find((e) => selectedCartKeys.has(cartItemKey(e.planId, e.productName, e.style)));
+      const sid = selectedEntry ? cartEntryStoreId(selectedEntry) : cartStoreOrder()[0] ?? null;
+      scope = scope.filter((e) => cartEntryStoreId(e) === sid);
+    }
+    const selectableKeys = scope.map((e) => cartItemKey(e.planId, e.productName, e.style));
     const allSelected = selectableKeys.length > 0 && selectableKeys.every((k) => selectedCartKeys.has(k));
     setSelectedCartKeys(allSelected ? new Set() : new Set(selectableKeys));
   }
@@ -995,8 +1157,9 @@ export default function Home() {
   }
 
   /** 一次結帳＝一張訂單：滿贈把所有系列的商品合在一起算（單價超過上限的商品各自成單，後端處理） */
-  async function fetchCheckoutGiftQuota(entries: GlobalCartEntry[], currentPicks?: Record<string, number>) {
-    if (!currentCampaign) return;
+  async function fetchCheckoutGiftQuota(entries: GlobalCartEntry[], currentPicks?: Record<string, number>, campaignOverride?: any) {
+    const campaignForQuote = campaignOverride ?? currentCampaign;
+    if (!campaignForQuote) return;
     const resolvedItems = entries
       .map((e) => {
         const match = (cartPlanStatus[e.planId]?.products || []).find((p) => p.name === e.productName && p.style === e.style);
@@ -1009,7 +1172,7 @@ export default function Home() {
     try {
       const r = await fetch("/api/cart/quote", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ campaignId: currentCampaign.id, items: resolvedItems, picks }),
+        body: JSON.stringify({ campaignId: campaignForQuote.id, items: resolvedItems, picks }),
       });
       const d = await r.json();
       if (r.ok) setCheckoutGiftQuota({ quota: d.quota, styleLimits: d.styleLimits, overCapProductIds: d.overCapProductIds || [] });
@@ -1020,12 +1183,17 @@ export default function Home() {
     }
   }
 
-  function goToCheckout() {
+  async function goToCheckout() {
     const selectedActive = globalCart.filter((e) => selectedCartKeys.has(cartItemKey(e.planId, e.productName, e.style)) && isCartEntryBuyable(e));
-    if (selectedActive.length === 0) return showToast("請先勾選要結帳的商品（已失效的系列、缺貨的款式無法結帳）");
+    if (selectedActive.length === 0) return showToast("請先勾選要結帳的商品（已失效的系列、缺貨的款式、非開放時間的店鋪無法結帳）");
+    // 一次結帳一間店：用那間店目前開放的檔期（匯率、滿贈、取付上限都照那個檔期）
+    const checkoutStoreIds = Array.from(new Set(selectedActive.map((e) => cartEntryStoreId(e))));
+    if (checkoutStoreIds.length > 1) return showToast("一次只能結帳一間店的商品，請分開結帳");
+    const checkoutStore = stores.find((st) => st.id === checkoutStoreIds[0]) || null;
     syncUrl({ view: "checkout" });
     setView("checkout");
-    refreshCampaignStatus(); // 重新抓取付上限狀態，避免瀏覽過程中被別人的訂單打滿，畫面卻還顯示舊的可以按
+    // 重新抓檔期與取付上限狀態，避免瀏覽過程中被別人的訂單打滿，畫面卻還顯示舊的可以按
+    const checkoutCampaign = await refreshCampaignStatus(checkoutStore?.slug ?? storeSlugRef.current ?? "");
     const grouped = selectedActive.reduce<Record<string, GlobalCartEntry[]>>((acc, e) => {
       acc[e.planId] = acc[e.planId] || [];
       acc[e.planId].push(e);
@@ -1051,13 +1219,13 @@ export default function Home() {
     });
     setCheckoutGiftPicks({});
     setCheckoutError("");
-    if (currentCampaign?.id) {
-      fetch(`/api/campaigns/my-cod-usage?campaignId=${currentCampaign.id}`)
+    if (checkoutCampaign?.id) {
+      fetch(`/api/campaigns/my-cod-usage?campaignId=${checkoutCampaign.id}`)
         .then((r) => r.json())
         .then((d) => setMyCodUsed({ regularUsed: Number(d.regularUsed) || 0, giftUsed: Number(d.giftUsed) || 0 }))
         .catch(() => {});
     }
-    fetchCheckoutGiftQuota(selectedActive);
+    fetchCheckoutGiftQuota(selectedActive, undefined, checkoutCampaign);
   }
 
   // paymentOverride：結帳頁畫面上實際生效的付款方式（取付不可用時畫面會自動退回匯款，送出要跟畫面一致）
@@ -1191,11 +1359,27 @@ export default function Home() {
         if (!orderNoMatch && !planNameMatch && !itemMatch) return false;
       }
       if (historyStatusFilter !== "all" && o.fulfillmentStatus !== historyStatusFilter) return false;
-      if (historyCancelFilter === "pending" && !o.cancelRequested) return false;
-      if (historyCancelFilter === "normal" && o.cancelRequested) return false;
+      if (historyStoreFilter !== "all" && o.storeId !== historyStoreFilter) return false;
+      if (historyCampaignFilter !== "all" && o.campaignId !== historyCampaignFilter) return false;
       return true;
     });
-  }, [history, historySearch, historyStatusFilter, historyCancelFilter]);
+  }, [history, historySearch, historyStatusFilter, historyStoreFilter, historyCampaignFilter]);
+
+  // 歷史訂單篩選選單的選項：只列有下過單的店鋪、檔期；選了某間店之後，檔期只剩那間店的
+  const historyStoreOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    history.forEach((o: any) => o.storeId && m.set(o.storeId, o.storeName || ""));
+    return Array.from(m.entries());
+  }, [history]);
+  const historyCampaignOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    history.forEach((o: any) => {
+      if (!o.campaignId) return;
+      if (historyStoreFilter !== "all" && o.storeId !== historyStoreFilter) return;
+      m.set(o.campaignId, o.campaignName || "");
+    });
+    return Array.from(m.entries());
+  }, [history, historyStoreFilter]);
 
   function toggleOrderExpanded(orderNo: string) {
     setExpandedOrders((prev) => {
@@ -1402,6 +1586,52 @@ export default function Home() {
     );
   }
 
+  /** 歷史訂單的「店鋪｜檔期」標籤；只有一間店時只顯示檔期，都沒有就不顯示 */
+  function renderHistStoreTag(o: any, className: string) {
+    const storeName = multiStore ? o.storeName : null;
+    if (!storeName && !o.campaignName) return null;
+    return (
+      <span className={className}>
+        {storeName && <span className="hist-store-tag-store">{storeName}</span>}
+        {storeName && o.campaignName && <span className="hist-store-tag-sep">｜</span>}
+        {o.campaignName && <span>{o.campaignName}</span>}
+      </span>
+    );
+  }
+
+  /** 店鋪選單（電腦版 className="store-switch"、手機版 "store-switch-mobile"） */
+  function renderStoreSwitch(className: string, label: string) {
+    return (
+      <div className={className}>
+        <button type="button" className="store-switch-btn" onClick={() => setStoreMenuOpen((v) => !v)} aria-label="選擇店鋪">
+          <span>{label}</span>
+          <span className="caret">▼</span>
+        </button>
+        {storeMenuOpen && (
+          <>
+            {/* 點選單外面就關掉 */}
+            <div style={{ position: "fixed", inset: 0, zIndex: 59 }} onClick={() => setStoreMenuOpen(false)} />
+            <div className="store-menu">
+              {stores.map((st) => (
+                <div
+                  key={st.id}
+                  className={`store-menu-item ${st.id === currentStore?.id ? "active" : ""}`}
+                  onClick={() => {
+                    if (st.id === currentStore?.id) return setStoreMenuOpen(false);
+                    applyStore(st.slug, true);
+                  }}
+                >
+                  {st.id === currentStore?.id ? "✓ " : ""}
+                  {st.name}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
   function renderCategoryTree(onAfterSelect?: () => void) {
     const roots = categories.filter((c) => !c.parentId);
     return (
@@ -1521,8 +1751,11 @@ export default function Home() {
                   className="mibu-icon-btn"
                   aria-label="展開分類目錄"
                   onClick={() => {
-                    if (isAccountArea) {
+                    // 手機版一律用固定在標題列下方的分類選單（會員專區也是），捲到下面點也看得到
+                    if (isAccountArea && window.innerWidth > 760) {
                       setCategoryQuickOpen((v) => !v);
+                    } else if (isAccountArea) {
+                      setMobileDrawerOpen((v) => !v);
                     } else {
                       setSidebarOpen((v) => !v);
                       setMobileDrawerOpen((v) => !v);
@@ -1537,6 +1770,8 @@ export default function Home() {
                   <span className="mibu-logo-sep">-</span>
                   <span className="mibu-logo-sub">官方周邊代購</span>
                 </span>
+                {/* 多店鋪：電腦版店鋪選單放在標題旁邊（只有一間店時不顯示） */}
+                {multiStore && renderStoreSwitch("store-switch", currentStore?.name || "")}
               </div>
               <div className="mibu-right-group">
                 <div className="mibu-search-desktop">
@@ -1647,6 +1882,8 @@ export default function Home() {
           )}
         </div>
       </header>
+      {/* 多店鋪：手機版店鋪選單放在標題列下面一整排（只有一間店時不顯示） */}
+      {multiStore && renderStoreSwitch("store-switch-mobile", `目前店鋪：${currentStore?.name || ""}`)}
 
       {view === "identity" ? (
         <div style={{ maxWidth: 460, margin: "48px auto", padding: "0 16px" }}>
@@ -1860,7 +2097,16 @@ export default function Home() {
               : renderCategoryTree()}
           </aside>
 
-          <div className={`category-drawer-mobile ${mobileDrawerOpen && !isAccountArea ? "open" : ""}`}>
+          <div
+            className={`category-drawer-mobile ${mobileDrawerOpen ? "open" : ""}`}
+            // 點選單外面變暗的地方就關掉
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setMobileDrawerOpen(false);
+                setSidebarOpen(false);
+              }
+            }}
+          >
             <div className="category-drawer-panel">{renderCategoryTree(() => setMobileDrawerOpen(false))}</div>
           </div>
 
@@ -2094,6 +2340,31 @@ export default function Home() {
                         </button>
                       )}
                     </div>
+                    {multiStore && (
+                      <select
+                        className="hist-filter-select"
+                        value={historyStoreFilter}
+                        onChange={(e) => {
+                          setHistoryStoreFilter(e.target.value);
+                          setHistoryCampaignFilter("all");
+                        }}
+                      >
+                        <option value="all">全部店鋪</option>
+                        {historyStoreOptions.map(([id, name]) => (
+                          <option key={id} value={id}>{name}</option>
+                        ))}
+                      </select>
+                    )}
+                    <select
+                      className="hist-filter-select"
+                      value={historyCampaignFilter}
+                      onChange={(e) => setHistoryCampaignFilter(e.target.value)}
+                    >
+                      <option value="all">全部檔期</option>
+                      {historyCampaignOptions.map(([id, name]) => (
+                        <option key={id} value={id}>{name}</option>
+                      ))}
+                    </select>
                     <select
                       className="hist-filter-select"
                       value={historyStatusFilter}
@@ -2103,15 +2374,6 @@ export default function Home() {
                       {Object.entries(FULFILLMENT_STATUS_MAP).map(([key, v]) => (
                         <option key={key} value={key}>{v.label}</option>
                       ))}
-                    </select>
-                    <select
-                      className="hist-filter-select"
-                      value={historyCancelFilter}
-                      onChange={(e) => setHistoryCancelFilter(e.target.value)}
-                    >
-                      <option value="all">全部訂單</option>
-                      <option value="normal">一般訂單</option>
-                      <option value="pending">取消審核中</option>
                     </select>
                   </div>
                 )}
@@ -2125,9 +2387,13 @@ export default function Home() {
                   const expanded = expandedOrders.has(o.orderNo);
                   return (
                     <div className="hist-card" key={o.orderNo}>
+                      {/* 店鋪｜檔期：手機版自己一行放最上面（店名長的時候才不會跟日期擠在一起） */}
+                      {renderHistStoreTag(o, "hist-store-tag hist-store-tag-mobile")}
                       <div className="hist-head" onClick={() => toggleOrderExpanded(o.orderNo)} style={{ cursor: "pointer" }}>
                         <span className="hist-src">
                           <span className="hist-meta-row">
+                            {/* 電腦版：店鋪｜檔期放在訂單編號左邊同一行 */}
+                            {renderHistStoreTag(o, "hist-store-tag hist-store-tag-desktop")}
                             <span className="hist-order-no">訂單編號 {o.orderNo}</span>
                             {o.fulfillmentStatus && FULFILLMENT_STATUS_MAP[o.fulfillmentStatus] && (
                               <span
@@ -2138,6 +2404,8 @@ export default function Home() {
                               </span>
                             )}
                           </span>
+                          {/* 手機版：日期放在訂單編號下一行 */}
+                          <span className="hist-time hist-time-mobile">{new Date(o.createdAt).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</span>
                           <span
                             className={`hist-plan-name ${o.planId ? "hist-plan-name-link" : ""}`}
                             onClick={(e) => {
@@ -2150,7 +2418,7 @@ export default function Home() {
                             {o.planName}
                           </span>
                         </span>
-                        <span className="hist-time">{new Date(o.createdAt).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</span>
+                        <span className="hist-time hist-time-desktop">{new Date(o.createdAt).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</span>
                         <ChevronDown size={22} className="hist-toggle-icon" style={{ transform: expanded ? "rotate(180deg)" : "none", transition: "transform .15s" }} />
                       </div>
                       {expanded && (
@@ -2163,10 +2431,14 @@ export default function Home() {
                                 ) : (
                                   <div className="hist-item-img hist-item-img-empty" />
                                 )}
-                                <div>
-                                  <div>
-                                    {it.seriesName && <span>{it.seriesName} / </span>}
-                                    {it.name}{it.style ? `（${it.style}）` : ""} x{it.qty}
+                                <div style={{ minWidth: 0 }}>
+                                  {/* 手機版名稱太長時用「…」，數量一定顯示 */}
+                                  <div className="hist-item-name-row">
+                                    <span className="hist-item-name">
+                                      {it.seriesName ? `${it.seriesName} / ` : ""}
+                                      {it.name}{it.style ? `（${it.style}）` : ""}
+                                    </span>
+                                    <span className="hist-item-qty"> x{it.qty}</span>
                                   </div>
                                   {it.hasDiscountFlagSnapshot && <span style={{ display: "inline-block", fontSize: 11, color: "#6B4E8E", background: "#ECE6F2", padding: "2px 10px", borderRadius: 999, marginTop: 2 }}>滿減商品</span>}
                                   {it.unitPriceOriginal != null && it.fxRate != null && (
@@ -2174,7 +2446,7 @@ export default function Home() {
                                   )}
                                 </div>
                               </div>
-                              <span>NT$ {fmt(it.subtotal)}</span>
+                              <span className="hist-item-price">NT$ {fmt(it.subtotal)}</span>
                             </div>
                           ))}
                           {o.wantsGift && o.giftSelections && o.giftSelections.length > 0 && (
@@ -2371,8 +2643,8 @@ export default function Home() {
                               <input
                                 type="checkbox"
                                 className="cart-checkbox"
-                                disabled={isInactive || soldOut}
-                                checked={!soldOut && selectedCartKeys.has(key)}
+                                disabled={!isCartEntryBuyable(e)}
+                                checked={isCartEntryBuyable(e) && selectedCartKeys.has(key)}
                                 onChange={() => toggleCartItemSelect(key)}
                               />
                               {e.imageUrl ? (
@@ -2442,10 +2714,38 @@ export default function Home() {
                   );
                   }
 
+                  // 多店鋪：每間店一個區塊（店名＋檔期狀態），裡面跟原本一樣分一般商品框、滿贈系列商品框。
+                  // 開放中的店在前；同樣開放時，最後加入商品的那間店在最上面。只有一間店時畫面跟原本一樣。
+                  if (!multiStore) {
+                    return (
+                      <>
+                        {renderBox(normalItems)}
+                        {renderBox(giftItems, "贈品／滿贈系列商品")}
+                      </>
+                    );
+                  }
                   return (
                     <>
-                      {renderBox(normalItems)}
-                      {renderBox(giftItems, "贈品／滿贈系列商品")}
+                      {cartStoreOrder().map((sid) => {
+                        const st = stores.find((x) => x.id === sid);
+                        const status = sid ? cartStoreStatus[sid] : undefined;
+                        const open = isCartStoreOpen(sid);
+                        const inStore = (e: GlobalCartEntry) => cartEntryStoreId(e) === sid;
+                        return (
+                          <div key={sid || "none"} className="cart-store-section">
+                            <div className="cart-store-head">
+                              <span className="cart-store-name">{st?.name || "其他"}</span>
+                              <span className={`cart-store-badge ${open ? "open" : "closed"}`}>
+                                {open ? `${status?.campaignName ? `${status.campaignName} ` : ""}開放中` : "目前非開放時間，商品先留在購物車"}
+                              </span>
+                            </div>
+                            <div className={open ? "" : "cart-store-closed"}>
+                              {renderBox(normalItems.filter(inStore))}
+                              {renderBox(giftItems.filter(inStore), "贈品／滿贈系列商品")}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </>
                   );
                 })()}
@@ -2476,9 +2776,25 @@ export default function Home() {
                         </span>
                       );
                     })()}
-                    <button className="btn" disabled={selectedCartKeys.size === 0 || !campaignOpen} onClick={goToCheckout}>
-                      {campaignOpen ? "前往結帳" : "目前非開放購買"}
-                    </button>
+                    {(() => {
+                      // 多店鋪：開放與否看「勾選的那間店」；只有一間店時照原本看目前檔期
+                      if (!multiStore) {
+                        return (
+                          <button className="btn" disabled={selectedCartKeys.size === 0 || !campaignOpen} onClick={goToCheckout}>
+                            {campaignOpen ? "前往結帳" : "目前非開放購買"}
+                          </button>
+                        );
+                      }
+                      const firstSelected = globalCart.find((e) => selectedCartKeys.has(cartItemKey(e.planId, e.productName, e.style)));
+                      const sid = firstSelected ? cartEntryStoreId(firstSelected) : null;
+                      const st = stores.find((x) => x.id === sid);
+                      const open = isCartStoreOpen(sid);
+                      return (
+                        <button className="btn" disabled={selectedCartKeys.size === 0 || !open} onClick={goToCheckout}>
+                          {!firstSelected ? "前往結帳" : open ? `前往結帳（${st?.name || ""}）` : "目前非開放購買"}
+                        </button>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

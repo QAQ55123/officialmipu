@@ -23,7 +23,7 @@ export async function POST(req: Request) {
 
   const supabase = getSupabaseAdmin();
 
-  const { data: campaign, error: campaignErr } = await supabase.from("campaigns").select("id, name").eq("id", campaignId).maybeSingle();
+  const { data: campaign, error: campaignErr } = await supabase.from("campaigns").select("id, name, store_id").eq("id", campaignId).maybeSingle();
   if (campaignErr || !campaign) return NextResponse.json({ error: "找不到這個檔期" }, { status: 404 });
 
   const { data: giftStyles, error: giftStylesErr } = await supabase
@@ -42,7 +42,7 @@ export async function POST(req: Request) {
 
   const { data: series, error: seriesErr } = await supabase
     .from("series")
-    .insert({ name: campaign.name, category_id: categoryId, sort_order: nextSeriesSortOrder, is_visible: true })
+    .insert({ name: campaign.name, category_id: categoryId, store_id: campaign.store_id || undefined, sort_order: nextSeriesSortOrder, is_visible: true })
     .select()
     .single();
   if (seriesErr) return NextResponse.json({ error: "建立系列失敗：" + seriesErr.message }, { status: 500 });

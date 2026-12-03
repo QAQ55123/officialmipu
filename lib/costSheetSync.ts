@@ -1,4 +1,6 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { selectEq, selectIn } from "@/lib/dbBatch";
+import { campaignTabInfo, campaignTabInfos, safeTabName } from "@/lib/campaignTab";
 import { money, paymentLabel } from "@/lib/util";
 import { extraShipmentWeightKg } from "@/lib/extraPurchaseArrival";
 import { displayNamesByUsername } from "@/lib/memberDisplayName";
@@ -6,6 +8,8 @@ import {
 
   requireCostSheetId,
   ensureSheetExists,
+  renameTabIfNeeded,
+  getSheets,
   buildClearRequest,
   buildWriteRequest,
   buildFormatHeaderRequests,
@@ -49,13 +53,19 @@ export async function syncCostSheetForCampaign(campaignId: string): Promise<Cost
     .maybeSingle();
   if (!campaign) throw new Error("找不到這個檔期");
 
-  const tabName = campaign.name;
+  // 分頁名稱：店鋪_檔期名稱（多店鋪之前只有檔期名稱，舊分頁會直接改名沿用，資料不會不見）
+  const tabInfo = await campaignTabInfo(supabase, campaignId);
+  const tabName = tabInfo?.tabName || safeTabName(campaign.name);
 
   // ── 收入面：這個檔期所有訂單的商品明細 ──────────────────────────
-  const { data: orders } = await supabase
-    .from("orders")
-    .select("id, order_no, username, payment, paid_amount, created_at, order_items(product_name, style, qty, unit_price, subtotal, unit_price_original, series_name_snapshot), order_gift_selections(style_name_snapshot, qty)")
-    .eq("campaign_id", campaignId);
+  // 分批讀完（Supabase 一次最多回 1000 筆，訂單多的檔期會漏資料）
+  const orders = await selectEq(
+    supabase,
+    "orders",
+    "id, order_no, username, payment, paid_amount, created_at, order_items(product_name, style, qty, unit_price, subtotal, unit_price_original, series_name_snapshot), order_gift_selections(style_name_snapshot, qty)",
+    "campaign_id",
+    campaignId
+  );
 
   const orderIds = (orders || []).map((o: any) => o.id);
 
@@ -81,9 +91,7 @@ export async function syncCostSheetForCampaign(campaignId: string): Promise<Cost
   const products = Array.from(productMap.values());
 
   // ── 顧客運費：出貨批次算出來的顧客運費加總 ──────────────────────
-  const { data: shippingBatches } = orderIds.length
-    ? await supabase.from("shipping_batches").select("order_id, customer_shipping_fee").in("order_id", orderIds)
-    : { data: [] };
+  const shippingBatches = await selectIn(supabase, "shipping_batches", "id, order_id, customer_shipping_fee", "order_id", orderIds);
   // 同一張訂單可能分好幾個出貨批次，運費要加總起來
   const shippingFeeByOrder = new Map<string, number>();
   (shippingBatches || []).forEach((b: any) => {
@@ -97,12 +105,13 @@ export async function syncCostSheetForCampaign(campaignId: string): Promise<Cost
     .eq("campaign_id", campaignId);
   const batchIds = (batches || []).map((b: any) => b.id);
 
-  const { data: batchItems } = batchIds.length
-    ? await supabase
-        .from("vendor_purchase_batch_items")
-        .select("batch_id, qty, order_items(unit_price_original, has_discount_flag_snapshot)")
-        .in("batch_id", batchIds)
-    : { data: [] };
+  const batchItems = await selectIn(
+    supabase,
+    "vendor_purchase_batch_items",
+    "id, batch_id, qty, order_items(unit_price_original, has_discount_flag_snapshot)",
+    "batch_id",
+    batchIds
+  );
   const { data: discountTiers } = await supabase
     .from("vendor_discount_tiers")
     .select("threshold_amount, discount_amount")
@@ -144,13 +153,9 @@ export async function syncCostSheetForCampaign(campaignId: string): Promise<Cost
   const extraPurchaseTotal = money(extraRows.reduce((s, r) => s + r.subtotal, 0));
 
   // ── 運費成本：所有物流單號的重量加總 ──────────────────────────
-  const { data: orderNumbers } = batchIds.length
-    ? await supabase.from("vendor_order_numbers").select("id").in("batch_id", batchIds)
-    : { data: [] };
+  const orderNumbers = await selectIn(supabase, "vendor_order_numbers", "id", "batch_id", batchIds);
   const orderNumberIds = (orderNumbers || []).map((o: any) => o.id);
-  const { data: shipments } = orderNumberIds.length
-    ? await supabase.from("vendor_shipments").select("weight_kg").in("vendor_order_number_id", orderNumberIds)
-    : { data: [] };
+  const shipments = await selectIn(supabase, "vendor_shipments", "id, weight_kg", "vendor_order_number_id", orderNumberIds);
   // 額外採購的物流單重量也要算進這期的運費成本
   const totalWeightKg =
     (shipments || []).reduce((s: number, sh: any) => s + (Number(sh.weight_kg) || 0), 0) +
@@ -158,15 +163,16 @@ export async function syncCostSheetForCampaign(campaignId: string): Promise<Cost
 
   // ── 讀回舊表：保留店家手填的儲存格（匯率、每公斤運費、其他成本）──
   const costId = requireCostSheetId();
+  if (tabInfo?.legacyTabName) await renameTabIfNeeded(await getSheets(), costId, tabInfo.legacyTabName, tabName);
   const { sheets, sheetId } = await ensureSheetExists(costId, tabName);
 
   const manualValues = new Map<string, any>();
   try {
     const [valuesRes, formulasRes] = await Promise.all([
-      sheets.spreadsheets.values.get({ spreadsheetId: costId, range: `${tabName}!A1:J200` }),
+      sheets.spreadsheets.values.get({ spreadsheetId: costId, range: `'${tabName.replace(/'/g, "''")}'!A1:J200` }),
       sheets.spreadsheets.values.get({
         spreadsheetId: costId,
-        range: `${tabName}!A1:J200`,
+        range: `'${tabName.replace(/'/g, "''")}'!A1:J200`,
         valueRenderOption: "FORMULA",
       }),
     ]);
@@ -337,10 +343,15 @@ export async function syncCostSummary(): Promise<void> {
 
   // 有成本分頁的檔期才列（還沒同步過的檔期沒有分頁，公式會抓不到）；依開放時間由舊到新
   const supabase = getSupabaseAdmin();
-  const { data: campaigns } = await supabase.from("campaigns").select("name, opens_at").order("opens_at", { ascending: true });
+  const infos = (await campaignTabInfos(supabase)).sort(
+    (a, b) => new Date(a.opensAt || 0).getTime() - new Date(b.opensAt || 0).getTime()
+  );
   const meta = await sheets.spreadsheets.get({ spreadsheetId: costId, fields: "sheets.properties.title" });
   const existingTabs = new Set((meta.data.sheets || []).map((sh: any) => sh.properties?.title));
-  const tabNames = (campaigns || []).map((c: any) => c.name).filter((n: string) => existingTabs.has(n));
+  // 分頁名稱是「店鋪_檔期名稱」；還沒改名的舊分頁（只有檔期名稱）也照樣列進來
+  const tabNames = infos
+    .map((c) => (existingTabs.has(c.tabName) ? c.tabName : c.legacyTabName && existingTabs.has(c.legacyTabName) ? c.legacyTabName : null))
+    .filter((n): n is string => !!n);
 
   const header = ["檔期", "銷售(收入)", "進貨成本", "淨利潤", "已收款金額", "未收款金額", "淨利潤率"];
   const data: (string | number)[][] = [header];

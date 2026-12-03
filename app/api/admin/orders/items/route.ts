@@ -14,7 +14,10 @@ export const dynamic = "force-dynamic";
  * body: { orderNo, items: [{ name, style, qty }] }
  * 每個品項會用「企劃底下的商品目錄」去對到目前的單價（不是沿用訂單原本的舊單價），
  * 這樣改款式/改商品的時候價格才會正確；商品目錄裡找不到的品項會直接回錯誤，不會用 0 元硬存。
- * 這個 API 是整份取代訂單的商品明細（先刪光原本的、再依新清單重建），不是逐筆修改。
+ * 送來的是整份新的商品清單，但寫入時是「就地更新」：同系列、同商品、同款式的品項沿用原本那一筆（只改數量和價格），
+ * 這樣已經放進採購單、出貨批次的品項關聯才不會被清掉；清單裡沒有的品項才刪除，新的品項才新增。
+ * 已經在採購單或出貨批次的品項不能刪除，數量也不能減到比已採購／已出貨還少。
+ * 取付訂單的金額變動會同步到檔期的取付已用額度（一般商品、滿贈系列商品分開算）。
  */
 export async function PATCH(req: Request) {
   try {
@@ -37,12 +40,21 @@ export async function PATCH(req: Request) {
 
   const supabase = getSupabaseAdmin();
   const { data: order } = await supabase.from("orders").select("id, series_id, campaign_id, payment, wants_gift, campaigns(*)").eq("order_no", orderNo).maybeSingle();
+  // 原本的品項：用來就地更新（保留採購單、出貨批次的關聯）、以及計算取付額度的差額
+  const { data: oldItems } = await supabase
+    .from("order_items")
+    .select("id, product_name, style, series_id, qty, subtotal")
+    .eq("order_id", order?.id || "");
   if (!order) return NextResponse.json({ error: "找不到這張訂單" }, { status: 404 });
   // 跨系列訂單的 orders.series_id 是空的（系列改記在品項層級），不能因此擋掉編輯
 
   // 商品目錄要涵蓋「這次送來的所有品項各自的系列」，不是只查訂單層級那一個
   const seriesIds = Array.from(
-    new Set([...(order.series_id ? [order.series_id] : []), ...items.map((it) => it.seriesId).filter(Boolean)])
+    new Set([
+      ...(order.series_id ? [order.series_id] : []),
+      ...items.map((it) => it.seriesId).filter(Boolean),
+      ...(oldItems || []).map((it: any) => it.series_id).filter(Boolean), // 原本品項的系列（判斷是不是滿贈系列商品，算取付額度用）
+    ])
   ) as string[];
   if (seriesIds.length === 0) {
     return NextResponse.json({ error: "每個品項都要指定所屬系列" }, { status: 400 });
@@ -142,11 +154,105 @@ export async function PATCH(req: Request) {
     }
   }
 
-  const { error: delErr } = await supabase.from("order_items").delete().eq("order_id", order.id);
-  if (delErr) return NextResponse.json({ error: delErr.message }, { status: 500 });
+  // ---- 就地更新：同系列＋同商品＋同款式的沿用原本那一筆 ----
+  const keyOf = (seriesId: any, name: string, style: any) => `${seriesId || ""}|${name}|${style || ""}`;
+  const oldList = (oldItems || []) as any[];
+  const oldIds = oldList.map((it) => it.id);
+  // 已採購、已出貨的數量（不能刪、不能減到比這個少）
+  const purchasedById = new Map<string, number>();
+  const shippedById = new Map<string, number>();
+  if (oldIds.length > 0) {
+    const { data: pItems } = await supabase.from("vendor_purchase_batch_items").select("order_item_id, qty").in("order_item_id", oldIds);
+    (pItems || []).forEach((r: any) => purchasedById.set(r.order_item_id, (purchasedById.get(r.order_item_id) || 0) + (Number(r.qty) || 0)));
+    const { data: sItems } = await supabase.from("shipping_batch_items").select("order_item_id, qty").in("order_item_id", oldIds);
+    (sItems || []).forEach((r: any) => shippedById.set(r.order_item_id, (shippedById.get(r.order_item_id) || 0) + (Number(r.qty) || 0)));
+  }
+  const labelOf = (it: any) => `${it.product_name}${it.style ? `（${it.style}）` : ""}`;
+  const committedNote = (id: string) => {
+    const parts: string[] = [];
+    if (purchasedById.get(id)) parts.push(`已放進採購單 ${purchasedById.get(id)} 個`);
+    if (shippedById.get(id)) parts.push(`已出貨 ${shippedById.get(id)} 個`);
+    return parts.join("、");
+  };
 
-  const { error: insErr } = await supabase.from("order_items").insert(newItemRows);
-  if (insErr) return NextResponse.json({ error: insErr.message }, { status: 500 });
+  const unmatchedOld = [...oldList];
+  const updates: { id: string; row: any }[] = [];
+  const inserts: any[] = [];
+  for (const row of newItemRows) {
+    const idx = unmatchedOld.findIndex((o) => keyOf(o.series_id, o.product_name, o.style) === keyOf(row.series_id, row.product_name, row.style));
+    if (idx >= 0) {
+      const old = unmatchedOld.splice(idx, 1)[0];
+      const committed = Math.max(purchasedById.get(old.id) || 0, shippedById.get(old.id) || 0);
+      if (row.qty < committed) {
+        return NextResponse.json(
+          { error: `「${labelOf(old)}」${committedNote(old.id)}，數量不能少於 ${committed}；要減少請先從採購單或出貨批次移除` },
+          { status: 400 }
+        );
+      }
+      updates.push({ id: old.id, row });
+    } else {
+      inserts.push(row);
+    }
+  }
+  // 清單裡拿掉的品項：已經在採購單或出貨批次的不能刪（刪了採購單、出貨批次裡的那一筆也會一起消失）
+  const blocked = unmatchedOld.filter((o) => (purchasedById.get(o.id) || 0) > 0 || (shippedById.get(o.id) || 0) > 0);
+  if (blocked.length > 0) {
+    return NextResponse.json(
+      {
+        error: `${blocked.map((o) => `「${labelOf(o)}」${committedNote(o.id)}`).join("；")}，不能從訂單刪除；要改請先從採購單或出貨批次移除`,
+      },
+      { status: 400 }
+    );
+  }
+
+  for (const u of updates) {
+    const { order_id, ...fields } = u.row;
+    const { error } = await supabase.from("order_items").update(fields).eq("id", u.id);
+    if (error) return NextResponse.json({ error: "更新品項失敗：" + error.message }, { status: 500 });
+  }
+  if (unmatchedOld.length > 0) {
+    const { error } = await supabase.from("order_items").delete().in("id", unmatchedOld.map((o) => o.id));
+    if (error) return NextResponse.json({ error: "刪除品項失敗：" + error.message }, { status: 500 });
+  }
+  if (inserts.length > 0) {
+    const { error } = await supabase.from("order_items").insert(inserts);
+    if (error) return NextResponse.json({ error: "新增品項失敗：" + error.message }, { status: 500 });
+  }
+
+  // ---- 取付訂單：金額差額同步到檔期的取付已用額度（一般商品、滿贈系列商品分開累計）----
+  let codNotice = "";
+  if (order.payment === "取付" && order.campaign_id) {
+    const isGiftConv = (seriesId: any, name: string, style: any) => !!catalogMap.get(keyOf(seriesId, name, style))?.linked_gift_style_id;
+    let oldRegular = 0, oldGift = 0, newRegular = 0, newGift = 0;
+    oldList.forEach((o) => {
+      const v = Number(o.subtotal) || 0;
+      if (isGiftConv(o.series_id, o.product_name, o.style)) oldGift += v;
+      else oldRegular += v;
+    });
+    newItemRows.forEach((r) => {
+      if (isGiftConv(r.series_id, r.product_name, r.style)) newGift += r.subtotal;
+      else newRegular += r.subtotal;
+    });
+    const diffRegular = newRegular - oldRegular;
+    const diffGift = newGift - oldGift;
+    if (diffRegular !== 0 || diffGift !== 0) {
+      const { data: c } = await supabase
+        .from("campaigns")
+        .select("cod_campaign_used, cod_campaign_cap, gift_cod_campaign_used, gift_cod_campaign_cap")
+        .eq("id", order.campaign_id)
+        .maybeSingle();
+      const usedRegular = Math.max(0, (Number(c?.cod_campaign_used) || 0) + diffRegular);
+      const usedGift = Math.max(0, (Number(c?.gift_cod_campaign_used) || 0) + diffGift);
+      await supabase.from("campaigns").update({ cod_campaign_used: usedRegular, gift_cod_campaign_used: usedGift }).eq("id", order.campaign_id);
+      // 超過上限只提醒、不擋（店家自己改的訂單）
+      const notes: string[] = [];
+      const cap = Number(c?.cod_campaign_cap) || 0;
+      if (cap > 0 && usedRegular > cap) notes.push(`檔期取付已用 NT$${usedRegular}，已超過上限 NT$${cap}`);
+      const giftCap = Number(c?.gift_cod_campaign_cap) || 0;
+      if (giftCap > 0 && usedGift > giftCap) notes.push(`滿贈系列商品取付已用 NT$${usedGift}，已超過上限 NT$${giftCap}`);
+      codNotice = notes.join("；");
+    }
+  }
 
   const campaignName = (order as any).campaigns?.name;
   let syncWarning = "";
@@ -159,5 +265,5 @@ export async function PATCH(req: Request) {
     }
   }
 
-  return NextResponse.json({ ok: true, syncWarning: syncWarning || undefined });
+  return NextResponse.json({ ok: true, syncWarning: syncWarning || undefined, codNotice: codNotice || undefined });
 }

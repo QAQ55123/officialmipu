@@ -679,7 +679,7 @@ export default function AdminPage() {
   const [importCategoryId, setImportCategoryId] = useState("");
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importing, setImporting] = useState(false);
-  const [importResult, setImportResult] = useState<{ total: number; success: number; created?: number; updated?: number; failed: string[]; seriesCount?: number; seriesNames?: string[]; imageMissing?: string[]; imageUnused?: string[]; imageDuplicates?: string[]; folderErrors?: string[] } | null>(null);
+  const [importResult, setImportResult] = useState<{ total: number; success: number; created?: number; updated?: number; failed: string[]; seriesCount?: number; seriesNames?: string[]; imageMissing?: string[]; imageUnused?: string[]; imageDuplicates?: string[]; folderErrors?: string[]; duplicateSeries?: string[] } | null>(null);
   const [importMsg, setImportMsg] = useState("");
 
   async function runProductImport() {
@@ -1894,7 +1894,7 @@ export default function AdminPage() {
     setSavingOrderItems(true);
     try {
       const d = await callJson("/api/admin/orders/items", "PATCH", { orderNo: orderLookupResult.orderNo, items });
-      setOrderLookupMsg(d.syncWarning || "商品內容已更新，也已同步到 Google Sheet。");
+      setOrderLookupMsg([d.syncWarning || "商品內容已更新，也已同步到 Google Sheet。", d.codNotice].filter(Boolean).join(" "));
       setEditingOrderItems(false);
       await lookupOrder();
     } catch (e: any) {
@@ -2862,6 +2862,7 @@ export default function AdminPage() {
                   ))}
                   {([
                     ["資料夾讀不到", importResult.folderErrors, "#993C1D"],
+                    ["同名系列", importResult.duplicateSeries, "#854F0B"],
                     ["找不到圖片（商品已匯入，原本的圖保留）", importResult.imageMissing, "#993C1D"],
                     ["沒有用到的圖片（檢查檔名是否打錯）", importResult.imageUnused, "#5F5E5A"],
                     ["重複的圖片", importResult.imageDuplicates, "#5F5E5A"],

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { scheduleCostSync } from "@/lib/costSync";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { requireAdminSession } from "@/lib/adminAuth";
 
@@ -33,5 +34,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const { error } = await supabase.from("vendor_purchase_batches").delete().in("id", deletableIds);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
   return NextResponse.json({ ok: true, deletedCount: deletableIds.length, keptCount: purchasedBatchIds.size });
 }

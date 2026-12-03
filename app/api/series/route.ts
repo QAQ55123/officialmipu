@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { resolveStore } from "@/lib/stores";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -17,6 +18,14 @@ export async function GET(req: Request) {
     .eq("is_visible", true)
     .order("sort_order", { ascending: true })
     .order("created_at", { ascending: false });
+
+  // 前台會帶 ?store=代碼，只回那間店的系列（搜尋也只搜這間店）
+  let storeId: string | null = null;
+  if (searchParams.has("store")) {
+    const store = await resolveStore(supabase, searchParams.get("store"));
+    storeId = store?.id || null;
+    if (storeId) query = query.eq("store_id", storeId);
+  }
 
   // 分類篩選：選到上層分類時，要包含它底下所有子分類的系列
   if (categoryId) {
@@ -64,10 +73,10 @@ export async function GET(req: Request) {
     if (missingIds.length > 0) {
       const { data: extra } = await supabase
         .from("series")
-        .select("id, name, image_url, visible_to, sort_order, created_at, category_id, categories!series_category_id_fkey(id, name, parent_id)")
+        .select("id, name, image_url, visible_to, sort_order, created_at, category_id, store_id, categories!series_category_id_fkey(id, name, parent_id)")
         .eq("is_visible", true)
         .in("id", missingIds);
-      rows = rows.concat(extra || []);
+      rows = rows.concat((extra || []).filter((x: any) => !storeId || x.store_id === storeId));
     }
   }
 

@@ -6,6 +6,7 @@ import { syncOrderToSheet } from "@/lib/sheetsSync";
 import { resolveTxnRate, ceilToTwd, CampaignRates } from "@/lib/txnRate";
 import { escapeLike } from "@/lib/util";
 import { runInBackground } from "@/lib/background";
+import { listStores } from "@/lib/stores";
 import { getMemberSession } from "@/lib/memberAuth";
 
 export const dynamic = "force-dynamic";
@@ -47,13 +48,21 @@ export async function POST(req: Request) {
 
   // 2.5節：檔期是否開放中，這是最後一道防線（前端按鈕已經先擋過一次，這裡避免分頁停留太久後才送出）
   // 2.6節：一併把8種匯率設定抓出來，計價要用
+  // 多店鋪：一次結帳只能結一間店，用那間店目前開放的檔期（購物車可以放好幾間店的商品，但要分開結帳）
+  const storeIds = Array.from(new Set(seriesList.map((x: any) => x.store_id).filter(Boolean)));
+  if (storeIds.length > 1) {
+    return NextResponse.json({ error: "一次只能結帳一間店鋪的商品，請分開結帳" }, { status: 400 });
+  }
   const nowIso = new Date().toISOString();
-  const { data: openCampaigns } = await supabase
+  let openQuery = supabase
     .from("campaigns")
     .select("*")
     .lte("opens_at", nowIso)
     .gte("closes_at", nowIso)
+    .order("opens_at", { ascending: false })
     .limit(1);
+  if (storeIds.length === 1) openQuery = openQuery.eq("store_id", storeIds[0]);
+  const { data: openCampaigns } = await openQuery;
   if (!openCampaigns || openCampaigns.length === 0) {
     return NextResponse.json({ error: "目前沒有開放中的檔期，暫時無法下單，請稍後再試" }, { status: 400 });
   }
@@ -330,10 +339,12 @@ export async function GET(req: Request) {
   const supabase = getSupabaseAdmin();
   const { data: orders, error } = await supabase
     .from("orders")
-    .select("*, series(name, image_url, is_legacy_archive), campaigns(fulfillment_status), order_items(*), order_gift_selections(*), shipping_batches(id, customer_shipping_fee, created_at, shipping_batch_items(qty, order_item_id, order_gift_selection_id))")
+    .select("*, series(name, image_url, is_legacy_archive, store_id), campaigns(name, store_id, fulfillment_status), order_items(*), order_gift_selections(*), shipping_batches(id, customer_shipping_fee, created_at, shipping_batch_items(qty, order_item_id, order_gift_selection_id))")
     .ilike("username", escapeLike(username))
     .order("created_at", { ascending: false });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  // 每張訂單標示是哪間店、哪個檔期（店鋪看檔期；沒有檔期的舊訂單看系列）
+  const storeNameById = new Map((await listStores(supabase)).map((st) => [st.id, st.name]));
 
   return NextResponse.json({
     orders: (orders || []).map((o: any) => ({
@@ -348,6 +359,10 @@ export async function GET(req: Request) {
       createdAt: o.created_at,
       cancelRequested: !!o.cancel_requested_at,
       fulfillmentStatus: o.campaigns?.fulfillment_status || null,
+      campaignId: o.campaign_id || null,
+      campaignName: o.campaigns?.name || null,
+      storeId: o.campaigns?.store_id || o.series?.store_id || null,
+      storeName: storeNameById.get(o.campaigns?.store_id || o.series?.store_id || "") || null,
       // 2.8節：同一張訂單可能分好幾次出貨，每一批各自算運費，顧客要看得到每批出了什麼、運費多少
       shippingBatches: (o.shipping_batches || [])
         .sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { scheduleCostSync } from "@/lib/costSync";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { requireAdminSession } from "@/lib/adminAuth";
 import { getBatchGiftContext, styleMaxFor } from "@/lib/batchGiftCaps";
@@ -26,7 +27,9 @@ export async function PUT(req: Request, { params }: { params: { id: string; batc
   if (qty === 0) {
     const { error } = await supabase.from("vendor_purchase_batch_gifts").delete().eq("batch_id", params.batchId).eq("gift_style_id", giftStyleId);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ ok: true });
+    // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
+  return NextResponse.json({ ok: true });
   }
 
   const ctx = await getBatchGiftContext(supabase, params.id, params.batchId);
@@ -64,5 +67,7 @@ export async function PUT(req: Request, { params }: { params: { id: string; batc
     .from("vendor_purchase_batch_gifts")
     .upsert({ batch_id: params.batchId, gift_style_id: giftStyleId, qty }, { onConflict: "batch_id,gift_style_id" });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
   return NextResponse.json({ ok: true });
 }

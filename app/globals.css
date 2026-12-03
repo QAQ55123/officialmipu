@@ -243,12 +243,16 @@ html, body {
   .category-sidebar-desktop { display: none; }
 }
 
+/* 手機版分類選單：固定在標題列（高 56px）正下方，不管捲到哪裡點「≡」都看得到；分類多時選單內自己捲動 */
 .category-drawer-mobile {
-  display: none; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+  display: none; position: fixed; top: 56px; left: 0; right: 0; bottom: 0;
   background: rgba(44,44,42,0.4); z-index: 25;
 }
 .category-drawer-mobile.open { display: block; }
-.category-drawer-panel { background: var(--card); padding: 12px; border-bottom: 1px solid var(--line); }
+.category-drawer-panel {
+  background: var(--card); padding: 12px; border-bottom: 1px solid var(--line);
+  max-height: calc(100vh - 56px); max-height: calc(100dvh - 56px); overflow-y: auto; overscroll-behavior: contain;
+}
 @media (min-width: 761px) {
   .category-drawer-mobile:not(.category-quick-drawer) { display: none !important; }
 }
@@ -584,3 +588,57 @@ html, body {
 .hidden { display: none; }
 .toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: #111; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; opacity: 0; transition: .3s; z-index: 50; pointer-events: none; }
 .toast.show { opacity: .95; }
+
+/* ---- 多店鋪 ---- */
+/* 購物車：每間店一個區塊 */
+.cart-store-section { margin-bottom: 18px; }
+.cart-store-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+.cart-store-name { font-size: 16px; font-weight: 700; color: var(--primary-d); }
+.cart-store-badge { font-size: 12px; font-weight: 500; padding: 2px 10px; border-radius: 999px; }
+.cart-store-badge.open { background: #E1F5EE; color: #0F6E56; }
+.cart-store-badge.closed { background: #F1EFE8; color: #8A8779; }
+.cart-store-closed { opacity: .6; }
+
+/* 標題列旁的店鋪選單（電腦版） */
+.store-switch { position: relative; display: inline-flex; align-items: center; margin-left: 14px; }
+.store-switch-btn {
+  display: flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--card); font-size: 14px; color: var(--text); cursor: pointer; white-space: nowrap; font-family: inherit;
+}
+.store-switch-btn .caret { font-size: 10px; color: var(--muted); }
+.store-menu {
+  position: absolute; top: calc(100% + 8px); left: 0; min-width: 180px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.08); padding: 6px; z-index: 60;
+}
+.store-menu-item { padding: 10px 14px; border-radius: 8px; font-size: 14px; color: var(--text); white-space: nowrap; cursor: pointer; }
+.store-menu-item:hover { background: #F7F5EF; }
+.store-menu-item.active { background: #F3F1EA; color: var(--primary); font-weight: 600; }
+/* 手機版：標題列下面一整排 */
+.store-switch-mobile { display: none; }
+@media (max-width: 760px) {
+  .store-switch { display: none; }
+  .store-switch-mobile {
+    display: block; position: sticky; top: 56px; z-index: 24; padding: 8px 16px; background: var(--bg); border-bottom: 1px solid var(--line);
+  }
+  .store-switch-mobile .store-switch-btn { width: 100%; justify-content: space-between; }
+  .store-switch-mobile .store-menu { left: 16px; right: 16px; top: calc(100% - 2px); }
+}
+
+/* 歷史訂單：店鋪｜檔期標籤、日期位置、手機版品名縮寫 */
+.hist-store-tag { display: inline-block; white-space: nowrap; font-size: 13px; color: var(--primary); background: #EEF0F5; padding: 3px 12px; border-radius: 999px; }
+.hist-store-tag-store { font-weight: 600; }
+.hist-store-tag-sep { color: var(--muted); margin: 0 2px; }
+.hist-store-tag-mobile { display: none; }
+.hist-time-mobile { display: none; }
+.hist-item-price { white-space: nowrap; flex-shrink: 0; }
+@media (max-width: 640px) {
+  .hist-store-tag-desktop { display: none; }
+  .hist-store-tag-mobile { display: block; width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; }
+  .hist-time-desktop { display: none; }
+  .hist-time-mobile { display: block; margin-top: 0; }
+  .hist-item-name-row { display: flex; min-width: 0; }
+  .hist-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .hist-item-qty { flex-shrink: 0; white-space: pre; }
+  /* 搜尋框在手機上被撐高、上下多出空白：手機是一欄一欄往下排，不能用 flex-basis 撐寬 */
+  .hist-search-box { flex: 0 0 auto; }
+}

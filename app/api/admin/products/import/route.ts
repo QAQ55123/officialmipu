@@ -112,17 +112,27 @@ export async function POST(req: Request) {
     const imageMissing: string[] = [];
     const folderCoverByKey = new Map<string, { seriesId: string; name: string; coverUrl: string }>();
 
-    // 依「系列名稱」找出或建立系列（同一個分類底下同名的系列只會有一個）
+    // 依「系列名稱」找出或建立系列：同一間店裡同名的系列視為同一個，不看分類。
+    // （之前是「分類＋系列名稱」，同一個系列匯入到另一個分類時會重複建出兩個系列）
+    // 舊資料匯入的封存系列不算；同名的系列已經有好幾個（以前重複建的），用最早建立的那個並提醒。
     const seriesCache = new Map<string, string>(); // 系列名稱 -> series_id
     const sortOrderBySeriesId = new Map<string, number>();
+    const duplicateSeries: string[] = [];
+    const { data: targetCategory } = await supabase.from("categories").select("store_id").eq("id", categoryId).maybeSingle();
     async function resolveSeriesId(seriesName: string, seriesImageUrl: string): Promise<string> {
       if (seriesCache.has(seriesName)) return seriesCache.get(seriesName)!;
-      const { data: existingSeries } = await supabase
+      let sameName = supabase
         .from("series")
         .select("id, image_url")
-        .eq("category_id", categoryId)
         .eq("name", seriesName)
-        .maybeSingle();
+        .or("is_legacy_archive.is.null,is_legacy_archive.eq.false")
+        .order("created_at", { ascending: true });
+      if (targetCategory?.store_id) sameName = sameName.eq("store_id", targetCategory.store_id);
+      const { data: sameNameRows } = await sameName;
+      if (sameNameRows && sameNameRows.length > 1) {
+        duplicateSeries.push(`「${seriesName}」有 ${sameNameRows.length} 個同名系列，已匯入到最早建立的那個；其他同名系列建議到系列管理合併或改名`);
+      }
+      const existingSeries = sameNameRows?.[0] || null;
       if (existingSeries) {
         // 系列已經存在：如果它原本沒有圖片、而這次 Excel 有填，就順便補上
         if (seriesImageUrl && !existingSeries.image_url) {
@@ -143,6 +153,7 @@ export async function POST(req: Request) {
         .insert({
           name: seriesName,
           category_id: categoryId,
+          store_id: targetCategory?.store_id || undefined, // 跟匯入的分類同一間店
           sort_order: nextSeriesSort,
           is_visible: true,
           image_url: seriesImageUrl ? toDirectImageUrl(seriesImageUrl) : null,
@@ -334,6 +345,7 @@ export async function POST(req: Request) {
       imageUnused,
       imageDuplicates,
       folderErrors,
+      duplicateSeries,
     });
   } catch (e: any) {
     return NextResponse.json({ error: e.message || "匯入失敗" }, { status: 500 });

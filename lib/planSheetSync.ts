@@ -1,8 +1,10 @@
 import { getSupabaseAdmin } from "./supabase";
+import { selectEq } from "./dbBatch";
+import { campaignTabInfo, safeTabName } from "./campaignTab";
 import { paymentLabel } from "./util";
 import { displayNamesByUsername } from "./memberDisplayName";
 import {
-  getSheets, requireSheetId, ensureSheetExistsCached, buildClearRequest, buildWriteRequest, buildBoldRangeRequest, buildUnhideColumnsRequest, runBatch,
+  getSheets, requireSheetId, ensureSheetExistsCached, renameTabIfNeeded, buildClearRequest, buildWriteRequest, buildBoldRangeRequest, buildUnhideColumnsRequest, runBatch,
   type BatchRequest, type SheetsClient, type SheetMetaCache,
 } from "./googleSheets";
 
@@ -40,13 +42,11 @@ async function getAllCampaigns(): Promise<CampaignRow[]> {
 
 async function getCampaignOrders(campaignId: string) {
   const supabase = getSupabaseAdmin();
-  const { data } = await supabase.from("orders").select("*, order_items(*), order_gift_selections(style_name_snapshot, qty)").eq("campaign_id", campaignId).order("created_at", { ascending: true });
-  return data || [];
+  // 分批讀完（Supabase 一次最多回 1000 筆，訂單多的檔期會漏資料），再依下單時間排序
+  const data = await selectEq(supabase, "orders", "*, order_items(*), order_gift_selections(style_name_snapshot, qty)", "campaign_id", campaignId);
+  return data.sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 }
 
-function safeTabName(name: string): string {
-  return (name || "未命名檔期").replace(/[\\/?*\[\]:]/g, "_").slice(0, 90);
-}
 
 /**
  * item 7：這個檔期底下實際用到哪些商品／金額，從訂單品項推導（不是查資料庫商品表，因為商品現在跟檔期完全無關，
@@ -54,7 +54,10 @@ function safeTabName(name: string): string {
  * 程式邏輯（包含下面成本表要回頭讀這個區塊）完全不用改。
  */
 async function buildOrderTabRequests(sheets: SheetsClient, mainSheetId: string, campaignId: string, campaignName: string, cache: SheetMetaCache): Promise<BatchRequest[]> {
-  const tabName = safeTabName(campaignName);
+  // 分頁名稱：店鋪_檔期名稱；舊的分頁（只有檔期名稱）直接改名沿用，資料不會不見
+  const info = await campaignTabInfo(getSupabaseAdmin(), campaignId);
+  const tabName = info?.tabName || safeTabName(campaignName);
+  if (info?.legacyTabName) await renameTabIfNeeded(sheets, mainSheetId, info.legacyTabName, tabName, cache);
   const sheetId = await ensureSheetExistsCached(sheets, mainSheetId, tabName, cache);
 
   const orders = await getCampaignOrders(campaignId);

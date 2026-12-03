@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { requireAdminSession } from "@/lib/adminAuth";
 import { loadCampaignShipping, checkShippingPicks } from "@/lib/shippingAvailability";
+import { unitShippingFeeByOrderItem } from "@/lib/shippingFee";
 import { scheduleCostSync, campaignIdOfOrderNo } from "@/lib/costSync";
 
 export const dynamic = "force-dynamic";
@@ -85,7 +86,12 @@ export async function POST(req: Request, { params }: { params: { orderNo: string
     }
   }
 
-  // 算運費：一般商品用該商品設定的固定運費金額（台幣），滿贈品項固定0
+  // 算運費：一般商品用該商品設定的固定運費金額（台幣），滿贈品項固定0。
+  // 一張訂單可以跨好幾個系列，所以依「品項自己的系列」找商品（之前只用訂單的系列，跨系列的品項運費會變 0）
+  const feeByOrderItem = await unitShippingFeeByOrderItem(
+    supabase,
+    pickedItems.filter((p) => p.type !== "gift" && p.qty > 0).map((p) => p.id)
+  );
   const rows: any[] = [];
   let totalShippingFee = 0;
   for (const p of pickedItems) {
@@ -94,19 +100,7 @@ export async function POST(req: Request, { params }: { params: { orderNo: string
       rows.push({ order_gift_selection_id: p.id, qty: p.qty, shipping_fee: 0 });
       continue;
     }
-    const { data: orderItem } = await supabase.from("order_items").select("product_name, style").eq("id", p.id).maybeSingle();
-    let unitShippingFee = 0;
-    if (orderItem && order.series_id) {
-      const { data: product } = await supabase
-        .from("products")
-        .select("shipping_fee")
-        .eq("series_id", order.series_id)
-        .eq("name", orderItem.product_name)
-        .eq("style", orderItem.style || "")
-        .maybeSingle();
-      unitShippingFee = Number(product?.shipping_fee) || 0;
-    }
-    const fee = unitShippingFee * p.qty;
+    const fee = (feeByOrderItem.get(p.id) || 0) * p.qty;
     totalShippingFee += fee;
     rows.push({ order_item_id: p.id, qty: p.qty, shipping_fee: fee });
   }

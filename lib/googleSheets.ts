@@ -332,3 +332,29 @@ export async function overwriteSheet(sheetName: string, headerRow: string[], row
   ];
   await runBatch(sheets, id, requests);
 }
+
+/**
+ * 分頁改名（多店鋪後分頁名稱從「檔期名稱」改成「店鋪_檔期名稱」）：
+ * 新名稱的分頁還不存在、而舊名稱的分頁存在，就直接把舊分頁改名——裡面的資料、手動加的東西、篩選器都會保留，
+ * 不是另開新分頁。兩個都不存在或新分頁已經有了，就什麼都不做。
+ * 傳入 cache 的話會一起更新，後面的 ensureSheetExistsCached 才找得到改名後的分頁。
+ */
+export async function renameTabIfNeeded(
+  sheets: SheetsClient,
+  spreadsheetId: string,
+  oldName: string,
+  newName: string,
+  cache?: SheetMetaCache
+): Promise<void> {
+  if (!oldName || !newName || oldName === newName) return;
+  const map = cache ? await getSheetMetaCached(sheets, spreadsheetId, cache) : await getSheetMetaCached(sheets, spreadsheetId, new Map());
+  if (map.has(newName)) return;
+  const oldId = map.get(oldName);
+  if (oldId == null) return;
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: { requests: [{ updateSheetProperties: { properties: { sheetId: oldId, title: newName }, fields: "title" } }] },
+  });
+  map.delete(oldName);
+  map.set(newName, oldId);
+}

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { scheduleCostSync } from "@/lib/costSync";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { requireAdminSession } from "@/lib/adminAuth";
 import { clampBatchGifts } from "@/lib/batchGiftCaps";
@@ -31,6 +32,8 @@ export async function POST(req: Request, { params }: { params: { id: string; bat
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   // 金額變了，滿贈上限也跟著變，重新夾一次（加品項通常不會超過，但保持規則一致）
   const adjustedGifts = await clampBatchGifts(supabase, params.id, params.batchId);
+  // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
   return NextResponse.json({ ok: true, adjustedGifts: adjustedGifts.length > 0 ? adjustedGifts : undefined });
 }
 
@@ -51,5 +54,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string; b
   // 品項移出後採購單金額變少，原本配的滿贈可能已經超過上限，要夾回去。
   // 「部分搬移」是先整筆刪掉再把剩餘的建回來，這時要跳過，等建回剩餘那一步再夾，不然會多砍
   const adjustedGifts = body.skipGiftClamp ? [] : await clampBatchGifts(supabase, params.id, params.batchId);
+  // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
   return NextResponse.json({ ok: true, adjustedGifts: adjustedGifts.length > 0 ? adjustedGifts : undefined });
 }

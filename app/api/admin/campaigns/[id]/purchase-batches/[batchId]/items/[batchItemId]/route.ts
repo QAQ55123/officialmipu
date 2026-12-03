@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { scheduleCostSync } from "@/lib/costSync";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { requireAdminSession } from "@/lib/adminAuth";
 
@@ -60,5 +61,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ba
     .eq("id", params.batchItemId);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
   return NextResponse.json({ ok: true, message: `已把這 ${batchItem.qty} 件從 ${sourceUsername} 改指派給 ${targetUsername}` });
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { scheduleCostSync } from "@/lib/costSync";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { requireAdminSession } from "@/lib/adminAuth";
 import { computeGiftGap } from "@/lib/giftGap";
@@ -242,5 +243,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 
   const platformSummary = Array.from(platformUsage.entries()).map(([name, count]) => `${name} x${count}張`).join("、");
+  // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
   return NextResponse.json({ ok: true, createdBatchCount: createdCount, platformSummary, assignedGiftCount });
 }

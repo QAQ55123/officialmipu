@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { scheduleCostSync } from "@/lib/costSync";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { requireAdminSession } from "@/lib/adminAuth";
 import { clampBatchGifts } from "@/lib/batchGiftCaps";
@@ -35,6 +36,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string; ba
   // （總量上限＝min(金額換算數量, 平台上限)，原本這裡只看平台上限）
   const adjustedGifts: string[] = "platformId" in body ? await clampBatchGifts(supabase, params.id, params.batchId) : [];
 
+  // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
   return NextResponse.json({ ok: true, adjustedGifts: adjustedGifts.length > 0 ? adjustedGifts : undefined });
 }
 
@@ -48,5 +51,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string; b
   const supabase = getSupabaseAdmin();
   const { error } = await supabase.from("vendor_purchase_batches").delete().eq("id", params.batchId);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  // 採購單內容變了，背景更新這個檔期的成本表（拆單頁搬移品項等）
+  scheduleCostSync(params.id);
   return NextResponse.json({ ok: true });
 }

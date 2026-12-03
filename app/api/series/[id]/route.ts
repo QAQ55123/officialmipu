@@ -34,6 +34,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
         categoryName: series.categories?.name || null,
         categoryParentId: series.categories?.parent_id || null,
         promoImages: series.promo_images || [],
+        storeId: series.store_id || null, // 購物車依店鋪分組、結帳用哪間店的檔期
       },
       products: (products || []).map((p) => ({
         id: p.id,

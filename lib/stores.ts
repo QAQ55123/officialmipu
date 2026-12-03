@@ -24,3 +24,25 @@ export async function storeInputError(supabase: any, name: string, slug: string,
 
   return null;
 }
+
+export type StoreRow = { id: string; name: string; slug: string; sortOrder: number };
+
+/** 所有店鋪，依前台選單順序（排第一的是預設店鋪） */
+export async function listStores(supabase: any): Promise<StoreRow[]> {
+  const { data } = await supabase
+    .from("stores")
+    .select("id, name, slug, sort_order, created_at")
+    .order("sort_order", { ascending: true })
+    .order("created_at", { ascending: true });
+  return (data || []).map((s: any) => ({ id: s.id, name: s.name, slug: s.slug, sortOrder: s.sort_order }));
+}
+
+/**
+ * 前台網址的 ?store=代碼 → 店鋪。
+ * 沒帶代碼、或代碼對不到（例如舊的分享連結、代碼被改過）一律回預設店鋪，舊連結才不會壞。
+ */
+export async function resolveStore(supabase: any, slug: string | null | undefined): Promise<StoreRow | null> {
+  const stores = await listStores(supabase);
+  const s = String(slug || "").trim().toLowerCase();
+  return (s && stores.find((x) => x.slug === s)) || stores[0] || null;
+}
