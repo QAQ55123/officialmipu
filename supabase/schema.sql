@@ -632,6 +632,50 @@ create index if not exists idx_backorders_lookup on backorders (campaign_id, pro
 alter table backorders disable row level security;
 
 -- ============================================================
+-- 多店鋪：同一個網站分成好幾間店（會員、管理員共用；分類、系列、檔期各屬於一間店）
+-- 訂單、採購、出貨、滿贈都掛在檔期底下，檔期分店後就自動跟著分開，不用另外標記。
+-- ============================================================
+create table if not exists stores (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null,
+  slug        text not null unique,          -- 前台網址用的店鋪代碼，例如 ?store=hsr-shop
+  sort_order  int not null default 0,        -- 前台店鋪選單的順序，數字小的在前；排第一的是預設店鋪
+  created_at  timestamptz default now()
+);
+-- 第一次執行時建立第一間店「崩壞:星穹鐵道」，現有的所有資料都歸到這間店（之後可以在後台「店鋪管理」改名）
+insert into stores (name, slug, sort_order)
+select '崩壞:星穹鐵道', 'hsr-shop', 0
+where not exists (select 1 from stores);
+
+alter table categories add column if not exists store_id uuid references stores(id) on delete restrict;
+alter table series     add column if not exists store_id uuid references stores(id) on delete restrict;
+alter table campaigns  add column if not exists store_id uuid references stores(id) on delete restrict;
+create index if not exists idx_categories_store on categories (store_id);
+create index if not exists idx_series_store on series (store_id);
+create index if not exists idx_campaigns_store on campaigns (store_id);
+
+-- 還沒有店鋪的資料（既有資料）一律歸到預設店鋪（排第一的那間）
+update categories set store_id = (select id from stores order by sort_order, created_at limit 1) where store_id is null;
+update series     set store_id = (select id from stores order by sort_order, created_at limit 1) where store_id is null;
+update campaigns  set store_id = (select id from stores order by sort_order, created_at limit 1) where store_id is null;
+
+-- 新增資料時沒指定店鋪，自動歸到預設店鋪（批次匯入、舊的新增功能都不用改也不會漏）
+create or replace function set_default_store_id() returns trigger as $$
+begin
+  if new.store_id is null then
+    new.store_id := (select id from stores order by sort_order, created_at limit 1);
+  end if;
+  return new;
+end;
+$$ language plpgsql;
+drop trigger if exists trg_categories_default_store on categories;
+create trigger trg_categories_default_store before insert on categories for each row execute function set_default_store_id();
+drop trigger if exists trg_series_default_store on series;
+create trigger trg_series_default_store before insert on series for each row execute function set_default_store_id();
+drop trigger if exists trg_campaigns_default_store on campaigns;
+create trigger trg_campaigns_default_store before insert on campaigns for each row execute function set_default_store_id();
+
+-- ============================================================
 -- 保險機制：不管上面個別關閉RLS的語句有沒有漏掉、或是被 Supabase 專案設定
 -- （Authentication → Policies → Enable RLS on new tables）自動重新打開，
 -- 這裡動態抓出 public schema 底下「現有的所有表格」統一關閉一次，

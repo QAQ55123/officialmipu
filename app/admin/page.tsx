@@ -37,7 +37,7 @@ export default function AdminPage() {
   const [savingAdminPw, setSavingAdminPw] = useState(false);
   const [savingAdminEmail, setSavingAdminEmail] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
-  const [activeSection, setActiveSection] = useState<"account" | "categories" | "series" | "productImport" | "campaigns" | "products" | "orders" | "members" | "codes" | "legacy" | "announcements">("account");
+  const [activeSection, setActiveSection] = useState<"account" | "categories" | "series" | "productImport" | "campaigns" | "products" | "orders" | "members" | "codes" | "legacy" | "announcements" | "stores">("account");
   const categoryFormRef = useRef<HTMLDivElement>(null);
   const planFormRef = useRef<HTMLDivElement>(null);
   const [categoryFilterText, setCategoryFilterText] = useState("");
@@ -1075,6 +1075,80 @@ export default function AdminPage() {
     if (unlocked && activeSection === "campaigns") {
       loadCampaigns();
     }
+  }, [unlocked, activeSection]);
+
+  // ---- 店鋪管理（多店鋪：會員、管理員共用；分類、系列、檔期各屬於一間店）----
+  const [storesList, setStoresList] = useState<{ id: string; name: string; slug: string; sortOrder: number }[]>([]);
+  const [storeEdits, setStoreEdits] = useState<Record<string, { name: string; slug: string; sortOrder: string }>>({});
+  const [newStoreName, setNewStoreName] = useState("");
+  const [newStoreSlug, setNewStoreSlug] = useState("");
+  const [storeMsg, setStoreMsg] = useState("");
+  const [storeBusy, setStoreBusy] = useState("");
+
+  async function loadStores() {
+    try {
+      const r = await fetch("/api/admin/stores", { cache: "no-store" });
+      if (r.status === 401) { setUnlocked(false); setLoginMsg("登入已過期，請重新登入"); return; }
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "載入失敗");
+      setStoresList(d.stores || []);
+      const edits: Record<string, { name: string; slug: string; sortOrder: string }> = {};
+      (d.stores || []).forEach((st: any) => (edits[st.id] = { name: st.name, slug: st.slug, sortOrder: String(st.sortOrder) }));
+      setStoreEdits(edits);
+    } catch (e: any) {
+      setStoreMsg(e.message || "載入失敗");
+    }
+  }
+
+  async function addStore() {
+    setStoreMsg("");
+    setStoreBusy("add");
+    try {
+      await callJson("/api/admin/stores", "POST", { name: newStoreName.trim(), slug: newStoreSlug.trim() });
+      setNewStoreName("");
+      setNewStoreSlug("");
+      setStoreMsg("已新增店鋪");
+      loadStores();
+    } catch (e: any) {
+      setStoreMsg(e.message || "新增失敗");
+    } finally {
+      setStoreBusy("");
+    }
+  }
+
+  async function saveStore(id: string) {
+    const ed = storeEdits[id];
+    if (!ed) return;
+    setStoreMsg("");
+    setStoreBusy(`save-${id}`);
+    try {
+      await callJson(`/api/admin/stores/${id}`, "PATCH", { name: ed.name.trim(), slug: ed.slug.trim(), sortOrder: Number(ed.sortOrder) });
+      setStoreMsg("已儲存");
+      loadStores();
+    } catch (e: any) {
+      setStoreMsg(e.message || "儲存失敗");
+    } finally {
+      setStoreBusy("");
+    }
+  }
+
+  async function deleteStore(id: string, name: string) {
+    if (!confirm(`確定要刪除店鋪「${name}」嗎？`)) return;
+    setStoreMsg("");
+    setStoreBusy(`del-${id}`);
+    try {
+      await callJson(`/api/admin/stores/${id}`, "DELETE", {});
+      setStoreMsg(`已刪除店鋪「${name}」`);
+      loadStores();
+    } catch (e: any) {
+      setStoreMsg(e.message || "刪除失敗");
+    } finally {
+      setStoreBusy("");
+    }
+  }
+
+  useEffect(() => {
+    if (unlocked && activeSection === "stores") loadStores();
   }, [unlocked, activeSection]);
 
   useEffect(() => {
@@ -2303,6 +2377,7 @@ export default function AdminPage() {
               <div className={`account-nav-item ${activeSection === "codes" ? "active" : ""}`} onClick={() => setActiveSection("codes")}>邀請碼管理</div>
               <div className={`account-nav-item ${activeSection === "legacy" ? "active" : ""}`} onClick={() => setActiveSection("legacy")}>舊會員確認</div>
               <div className={`account-nav-item ${activeSection === "announcements" ? "active" : ""}`} onClick={() => setActiveSection("announcements")}>公告管理</div>
+              <div className={`account-nav-item ${activeSection === "stores" ? "active" : ""}`} onClick={() => setActiveSection("stores")}>店鋪管理</div>
             </>
           )}
         </aside>
@@ -4376,6 +4451,39 @@ export default function AdminPage() {
           </>
           )}
         </div>
+            </>
+          )}
+
+          {activeSection === "stores" && currentRole === "owner" && (
+            <>
+              <div className="auth-card">
+                <h3>店鋪管理</h3>
+                <p style={{ fontSize: 12, color: "#8A8779", margin: "0 0 10px" }}>
+                  同一個網站可以分成好幾間店，會員帳號和管理員所有店共用；分類、系列、檔期各屬於一間店。
+                  順序數字小的排在前面，前台店鋪選單照這個順序，排第一的是預設店鋪（網址沒指定店鋪時顯示這間）。
+                  <br />
+                  目前前台和後台其他頁面還沒有分店，所有資料都在排第一的店鋪裡，之後的階段會加上店鋪切換。
+                </p>
+                {storesList.map((st) => {
+                  const ed = storeEdits[st.id] || { name: st.name, slug: st.slug, sortOrder: String(st.sortOrder) };
+                  const setEd = (k: "name" | "slug" | "sortOrder", v: string) => setStoreEdits((prev) => ({ ...prev, [st.id]: { ...ed, [k]: v } }));
+                  return (
+                    <div key={st.id} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderBottom: "1px dashed #EDE9DC" }}>
+                      <input className="admin-input" style={{ width: 70 }} type="number" value={ed.sortOrder} onChange={(e) => setEd("sortOrder", e.target.value)} title="順序" />
+                      <input className="admin-input" style={{ flex: "1 1 140px" }} value={ed.name} onChange={(e) => setEd("name", e.target.value)} placeholder="店鋪名稱" />
+                      <input className="admin-input" style={{ flex: "1 1 120px" }} value={ed.slug} onChange={(e) => setEd("slug", e.target.value)} placeholder="代碼，例如 genshin" />
+                      <button className="btn small" onClick={() => saveStore(st.id)} disabled={storeBusy === `save-${st.id}`}>{storeBusy === `save-${st.id}` ? "儲存中…" : "儲存"}</button>
+                      <button className="btn small danger" onClick={() => deleteStore(st.id, st.name)} disabled={storeBusy === `del-${st.id}`}>刪除</button>
+                    </div>
+                  );
+                })}
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}>
+                  <input className="admin-input" style={{ flex: "1 1 140px" }} value={newStoreName} onChange={(e) => setNewStoreName(e.target.value)} placeholder="新店鋪名稱" />
+                  <input className="admin-input" style={{ flex: "1 1 120px" }} value={newStoreSlug} onChange={(e) => setNewStoreSlug(e.target.value)} placeholder="代碼（小寫英文、數字、-）" />
+                  <button className="btn small" onClick={addStore} disabled={storeBusy === "add"}>{storeBusy === "add" ? "新增中…" : "新增店鋪"}</button>
+                </div>
+                <div style={{ fontSize: 13, marginTop: 8 }}>{storeMsg}</div>
+              </div>
             </>
           )}
 
